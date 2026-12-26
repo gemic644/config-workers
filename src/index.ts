@@ -130,7 +130,8 @@ function isStructured(value: unknown): boolean {
   return value !== null && typeof value === "object";
 }
 
-// 只有能解析成对象或数组的内容才认定为某种结构化格式，其余按纯文本处理。
+// 自动推断只认 JSON 和 TOML 这类严格格式，且必须是能解析成对象或数组的内容，其余按纯文本处理。
+// YAML 语法宽松（"a: b"、"- one"、"{abc}" 都是合法 YAML），不参与推断，需要时请显式选择。
 function inferFormat(content: string): ConfigFormat {
   if (content.trim() === "") return "text";
   try {
@@ -139,16 +140,13 @@ function inferFormat(content: string): ConfigFormat {
     // 继续尝试下一种格式
   }
   try {
-    if (isStructured(parseYaml(content))) return "yaml";
+    const value = parseToml(content);
+    // 只有注释的文本是合法的空 TOML 文档，不认定为 TOML
+    if (isStructured(value) && Object.keys(value).length > 0) return "toml";
   } catch {
-    // 继续尝试下一种格式
+    // 不是 TOML
   }
-  try {
-    parseToml(content);
-    return "toml";
-  } catch {
-    return "text";
-  }
+  return "text";
 }
 
 function resolveFormat(
