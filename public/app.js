@@ -51,6 +51,7 @@ const els = {
   contentInput: document.getElementById("content-input"),
   fetchLabel: document.getElementById("fetch-label"),
   fetchUrl: document.getElementById("fetch-url"),
+  fetchHint: document.getElementById("fetch-hint"),
   copyUrlButton: document.getElementById("copy-url-button"),
   saveMessage: document.getElementById("save-message"),
 };
@@ -346,7 +347,9 @@ function updateFetchInfo() {
   if (!state.workspace || !state.currentKey) return;
   const base = `${location.origin}/api`;
   const path = `${enc(state.workspace.name)}/${enc(state.currentKey)}`;
-  if (els.visibilitySelect.value === "public") {
+  const isPublic = els.visibilitySelect.value === "public";
+  els.fetchHint.hidden = isPublic;
+  if (isPublic) {
     els.fetchLabel.textContent = "公开读取地址（无需 API Key）";
     els.fetchUrl.textContent = `${base}/public/${path}`;
   } else {
