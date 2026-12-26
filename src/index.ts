@@ -28,6 +28,8 @@ interface ConfigMeta {
 
 const MAX_CONTENT_LENGTH = 1024 * 1024;
 const KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+// 以 _ 开头，不会与合法配置 Key 冲突
+const INDEX_KEY = "__config_index__";
 
 const CONTENT_TYPES: Record<ConfigFormat, string> = {
   json: "application/json",
@@ -119,6 +121,89 @@ function parseStoredConfig(raw: string): StoredConfig | null {
   } catch {
     return null;
   }
+}
+
+interface ConfigIndexEntry {
+  key: string;
+  format: ConfigFormat;
+  visibility: ConfigVisibility;
+  updatedAt: string;
+}
+
+function parseIndex(raw: string): ConfigIndexEntry[] | null {
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (!Array.isArray(value)) return null;
+    const entries: ConfigIndexEntry[] = [];
+    for (const item of value) {
+      if (!item || typeof item !== "object") continue;
+      const candidate = item as Partial<ConfigIndexEntry>;
+      if (typeof candidate.key !== "string" || !isValidKey(candidate.key)) continue;
+      if (!isFormat(candidate.format)) continue;
+      entries.push({
+        key: candidate.key,
+        format: candidate.format,
+        visibility: candidate.visibility === "public" ? "public" : "private",
+        updatedAt: typeof candidate.updatedAt === "string" ? candidate.updatedAt : "",
+      });
+    }
+    return entries;
+  } catch {
+    return null;
+  }
+}
+
+async function scanConfigIndex(env: Env): Promise<ConfigIndexEntry[]> {
+  const entries: ConfigIndexEntry[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await env.CONFIG_KV.list({ cursor });
+    const loaded = await Promise.all(
+      page.keys
+        .filter((item) => item.name !== INDEX_KEY)
+        .map(async (item) => {
+          const raw = await env.CONFIG_KV.get(item.name, "text");
+          if (raw === null) return null;
+          const config = parseStoredConfig(raw);
+          if (!config) return null;
+          return {
+            key: item.name,
+            format: config.format,
+            visibility: config.visibility,
+            updatedAt: config.updatedAt,
+          };
+        }),
+    );
+    for (const entry of loaded) {
+      if (entry) entries.push(entry);
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  return entries;
+}
+
+async function loadConfigIndex(env: Env): Promise<ConfigIndexEntry[]> {
+  const raw = await env.CONFIG_KV.get(INDEX_KEY, "text");
+  if (raw !== null) {
+    const parsed = parseIndex(raw);
+    if (parsed) return parsed;
+  }
+  const entries = await scanConfigIndex(env);
+  await env.CONFIG_KV.put(INDEX_KEY, JSON.stringify(entries));
+  return entries;
+}
+
+async function saveConfigIndexEntry(env: Env, entry: ConfigIndexEntry): Promise<void> {
+  const entries = await loadConfigIndex(env);
+  const next = entries.filter((item) => item.key !== entry.key);
+  next.push(entry);
+  await env.CONFIG_KV.put(INDEX_KEY, JSON.stringify(next));
+}
+
+async function removeConfigIndexEntry(env: Env, key: string): Promise<void> {
+  const entries = await loadConfigIndex(env);
+  const next = entries.filter((item) => item.key !== key);
+  await env.CONFIG_KV.put(INDEX_KEY, JSON.stringify(next));
 }
 
 function generateKey(): string {
@@ -226,35 +311,7 @@ async function handleAdmin(request: Request, env: Env, segments: string[]): Prom
     if (request.method !== "GET") {
       return jsonResponse({ error: "Method Not Allowed" }, 405, { Allow: "GET" });
     }
-    const configs: Array<{
-      key: string;
-      format: ConfigFormat;
-      visibility: ConfigVisibility;
-      updatedAt: string;
-    }> = [];
-    let cursor: string | undefined;
-    do {
-      const page = await env.CONFIG_KV.list({ cursor });
-      // KV 的 list 在删除后可能短暂返回旧键，逐个读取当前值以保证列表准确
-      const entries = await Promise.all(
-        page.keys.map(async (item) => {
-          const raw = await env.CONFIG_KV.get(item.name, "text");
-          if (raw === null) return null;
-          const config = parseStoredConfig(raw);
-          if (!config) return null;
-          return {
-            key: item.name,
-            format: config.format,
-            visibility: config.visibility,
-            updatedAt: config.updatedAt,
-          };
-        }),
-      );
-      for (const entry of entries) {
-        if (entry) configs.push(entry);
-      }
-      cursor = page.list_complete ? undefined : page.cursor;
-    } while (cursor);
+    const configs = await loadConfigIndex(env);
     configs.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     return jsonResponse({ configs });
   }
@@ -312,6 +369,7 @@ async function handleAdmin(request: Request, env: Env, segments: string[]): Prom
     await env.CONFIG_KV.put(key, JSON.stringify(config), {
       metadata: { format, visibility, updatedAt } satisfies ConfigMeta,
     });
+    await saveConfigIndexEntry(env, { key, format, visibility, updatedAt });
     return jsonResponse({ key, ...config }, 201);
   }
 
@@ -366,11 +424,13 @@ async function handleAdmin(request: Request, env: Env, segments: string[]): Prom
       await env.CONFIG_KV.put(key, JSON.stringify(config), {
         metadata: { format: config.format, visibility, updatedAt } satisfies ConfigMeta,
       });
+      await saveConfigIndexEntry(env, { key, format: config.format, visibility, updatedAt });
       return jsonResponse({ key, ...config });
     }
 
     if (request.method === "DELETE") {
       await env.CONFIG_KV.delete(key);
+      await removeConfigIndexEntry(env, key);
       return jsonResponse({ ok: true });
     }
 
