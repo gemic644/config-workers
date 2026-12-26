@@ -234,14 +234,24 @@ async function handleAdmin(request: Request, env: Env, segments: string[]): Prom
     }> = [];
     let cursor: string | undefined;
     do {
-      const page = await env.CONFIG_KV.list<ConfigMeta>({ cursor });
-      for (const item of page.keys) {
-        configs.push({
-          key: item.name,
-          format: item.metadata?.format ?? "json",
-          visibility: item.metadata?.visibility === "public" ? "public" : "private",
-          updatedAt: item.metadata?.updatedAt ?? "",
-        });
+      const page = await env.CONFIG_KV.list({ cursor });
+      // KV 的 list 在删除后可能短暂返回旧键，逐个读取当前值以保证列表准确
+      const entries = await Promise.all(
+        page.keys.map(async (item) => {
+          const raw = await env.CONFIG_KV.get(item.name, "text");
+          if (raw === null) return null;
+          const config = parseStoredConfig(raw);
+          if (!config) return null;
+          return {
+            key: item.name,
+            format: config.format,
+            visibility: config.visibility,
+            updatedAt: config.updatedAt,
+          };
+        }),
+      );
+      for (const entry of entries) {
+        if (entry) configs.push(entry);
       }
       cursor = page.list_complete ? undefined : page.cursor;
     } while (cursor);

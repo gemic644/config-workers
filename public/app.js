@@ -280,11 +280,18 @@ async function deleteConfig() {
 
   try {
     await api(`/api/admin/configs/${encodeURIComponent(key)}`, { method: "DELETE" });
-    closeEditor();
-    await loadConfigs();
   } catch (error) {
     if (error.status === 401) return handleUnauthorized();
     alert(error.message);
+    return;
+  }
+
+  state.configs = state.configs.filter((item) => item.key !== key);
+  closeEditor();
+  try {
+    await loadConfigs();
+  } catch {
+    // 列表刷新失败不影响删除结果
   }
 }
 
