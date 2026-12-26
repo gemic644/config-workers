@@ -10,39 +10,56 @@ interface Env {
 const FORMATS = ["json", "yaml", "toml", "text"] as const;
 type ConfigFormat = (typeof FORMATS)[number];
 
+const VALIDATIONS = ["auto", ...FORMATS] as const;
+type Validation = (typeof VALIDATIONS)[number];
+
 const VISIBILITIES = ["private", "public"] as const;
 type ConfigVisibility = (typeof VISIBILITIES)[number];
 
-interface StoredConfig {
+interface StoredFile {
   format: ConfigFormat;
+  validation: Validation;
   content: string;
   visibility: ConfigVisibility;
   updatedAt: string;
 }
 
-interface ConfigMeta {
+interface ApiKeyEntry {
+  key: string;
+  label: string;
+  createdAt: string;
+}
+
+interface FileEntry {
+  key: string;
   format: ConfigFormat;
   visibility: ConfigVisibility;
   updatedAt: string;
 }
 
+interface WorkspaceRecord {
+  name: string;
+  createdAt: string;
+  apiKeys: ApiKeyEntry[];
+  files: FileEntry[];
+}
+
 const MAX_CONTENT_LENGTH = 1024 * 1024;
-const KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-// 以 _ 开头，不会与合法配置 Key 冲突
-const INDEX_KEY = "__config_index__";
+const MAX_LABEL_LENGTH = 64;
+const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const NAME_RULE = "名称只能包含字母、数字、点、下划线和连字符，以字母或数字开头，最长 128 个字符";
+
+// KV 的 list() 是最终一致的，列表统一走显式索引键。
+// 工作区名称与文件 Key 都不允许包含 ":"，因此索引键不会与业务键冲突。
+const WORKSPACE_INDEX_KEY = "__workspaces__";
+const WORKSPACE_PREFIX = "ws:";
+const FILE_PREFIX = ":file:";
 
 const CONTENT_TYPES: Record<ConfigFormat, string> = {
   json: "application/json",
   yaml: "application/yaml",
   toml: "application/toml",
   text: "text/plain",
-};
-
-const DEFAULT_CONTENT: Record<ConfigFormat, string> = {
-  json: "{}\n",
-  yaml: "# YAML 配置\n",
-  toml: "# TOML 配置\n",
-  text: "",
 };
 
 const READ_CORS_HEADERS: Record<string, string> = {
@@ -63,12 +80,16 @@ function isFormat(value: unknown): value is ConfigFormat {
   return typeof value === "string" && (FORMATS as readonly string[]).includes(value);
 }
 
+function isValidation(value: unknown): value is Validation {
+  return typeof value === "string" && (VALIDATIONS as readonly string[]).includes(value);
+}
+
 function isVisibility(value: unknown): value is ConfigVisibility {
   return typeof value === "string" && (VISIBILITIES as readonly string[]).includes(value);
 }
 
-function isValidKey(key: string): boolean {
-  return KEY_PATTERN.test(key);
+function isValidName(value: string): boolean {
+  return NAME_PATTERN.test(value);
 }
 
 function safeEqual(a: string, b: string): boolean {
@@ -90,8 +111,7 @@ function getBearerToken(request: Request): string | null {
   return match ? match[1].trim() : null;
 }
 
-function validateContent(format: ConfigFormat, content: string): string | null {
-  if (format === "text") return null;
+function parseContent(format: Exclude<ConfigFormat, "text">, content: string): string | null {
   try {
     if (format === "json") {
       JSON.parse(content);
@@ -106,14 +126,101 @@ function validateContent(format: ConfigFormat, content: string): string | null {
   }
 }
 
-function parseStoredConfig(raw: string): StoredConfig | null {
+function isStructured(value: unknown): boolean {
+  return value !== null && typeof value === "object";
+}
+
+// 只有能解析成对象或数组的内容才认定为某种结构化格式，其余按纯文本处理。
+function inferFormat(content: string): ConfigFormat {
+  if (content.trim() === "") return "text";
+  try {
+    if (isStructured(JSON.parse(content))) return "json";
+  } catch {
+    // 继续尝试下一种格式
+  }
+  try {
+    if (isStructured(parseYaml(content))) return "yaml";
+  } catch {
+    // 继续尝试下一种格式
+  }
+  try {
+    parseToml(content);
+    return "toml";
+  } catch {
+    return "text";
+  }
+}
+
+function resolveFormat(
+  validation: Validation,
+  content: string,
+): { ok: true; format: ConfigFormat } | { ok: false; error: string } {
+  if (validation === "auto") return { ok: true, format: inferFormat(content) };
+  if (validation === "text") return { ok: true, format: "text" };
+  const parseError = parseContent(validation, content);
+  if (parseError) {
+    return { ok: false, error: `${validation.toUpperCase()} 解析失败：${parseError}` };
+  }
+  return { ok: true, format: validation };
+}
+
+function isApiKeyEntry(value: unknown): value is ApiKeyEntry {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<ApiKeyEntry>;
+  return (
+    typeof candidate.key === "string" &&
+    typeof candidate.label === "string" &&
+    typeof candidate.createdAt === "string"
+  );
+}
+
+function isFileEntry(value: unknown): value is FileEntry {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<FileEntry>;
+  return (
+    typeof candidate.key === "string" &&
+    isFormat(candidate.format) &&
+    isVisibility(candidate.visibility) &&
+    typeof candidate.updatedAt === "string"
+  );
+}
+
+function parseWorkspace(raw: string): WorkspaceRecord | null {
   try {
     const value: unknown = JSON.parse(raw);
     if (!value || typeof value !== "object") return null;
-    const candidate = value as Partial<StoredConfig>;
+    const candidate = value as Partial<WorkspaceRecord>;
+    if (typeof candidate.name !== "string") return null;
+    return {
+      name: candidate.name,
+      createdAt: typeof candidate.createdAt === "string" ? candidate.createdAt : "",
+      apiKeys: Array.isArray(candidate.apiKeys) ? candidate.apiKeys.filter(isApiKeyEntry) : [],
+      files: Array.isArray(candidate.files) ? candidate.files.filter(isFileEntry) : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function parseWorkspaceNames(raw: string): string[] | null {
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (!Array.isArray(value)) return null;
+    return value.filter((item): item is string => typeof item === "string" && isValidName(item));
+  } catch {
+    return null;
+  }
+}
+
+function parseStoredFile(raw: string): StoredFile | null {
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (!value || typeof value !== "object") return null;
+    const candidate = value as Partial<StoredFile>;
     if (!isFormat(candidate.format) || typeof candidate.content !== "string") return null;
     return {
       format: candidate.format,
+      validation: isValidation(candidate.validation) ? candidate.validation : "auto",
       content: candidate.content,
       visibility: candidate.visibility === "public" ? "public" : "private",
       updatedAt: typeof candidate.updatedAt === "string" ? candidate.updatedAt : "",
@@ -123,180 +230,338 @@ function parseStoredConfig(raw: string): StoredConfig | null {
   }
 }
 
-interface ConfigIndexEntry {
-  key: string;
-  format: ConfigFormat;
-  visibility: ConfigVisibility;
-  updatedAt: string;
+function workspaceKey(name: string): string {
+  return `${WORKSPACE_PREFIX}${name}`;
 }
 
-function parseIndex(raw: string): ConfigIndexEntry[] | null {
-  try {
-    const value: unknown = JSON.parse(raw);
-    if (!Array.isArray(value)) return null;
-    const entries: ConfigIndexEntry[] = [];
-    for (const item of value) {
-      if (!item || typeof item !== "object") continue;
-      const candidate = item as Partial<ConfigIndexEntry>;
-      if (typeof candidate.key !== "string" || !isValidKey(candidate.key)) continue;
-      if (!isFormat(candidate.format)) continue;
-      entries.push({
-        key: candidate.key,
-        format: candidate.format,
-        visibility: candidate.visibility === "public" ? "public" : "private",
-        updatedAt: typeof candidate.updatedAt === "string" ? candidate.updatedAt : "",
-      });
-    }
-    return entries;
-  } catch {
-    return null;
-  }
+function fileKey(name: string, key: string): string {
+  return `${WORKSPACE_PREFIX}${name}${FILE_PREFIX}${key}`;
 }
 
-async function scanConfigIndex(env: Env): Promise<ConfigIndexEntry[]> {
-  const entries: ConfigIndexEntry[] = [];
+async function loadWorkspace(env: Env, name: string): Promise<WorkspaceRecord | null> {
+  const raw = await env.CONFIG_KV.get(workspaceKey(name), "text");
+  return raw === null ? null : parseWorkspace(raw);
+}
+
+async function saveWorkspace(env: Env, workspace: WorkspaceRecord): Promise<void> {
+  await env.CONFIG_KV.put(workspaceKey(workspace.name), JSON.stringify(workspace));
+}
+
+async function loadFile(env: Env, name: string, key: string): Promise<StoredFile | null> {
+  const raw = await env.CONFIG_KV.get(fileKey(name, key), "text");
+  return raw === null ? null : parseStoredFile(raw);
+}
+
+async function rebuildWorkspaceNames(env: Env): Promise<string[]> {
+  const names: string[] = [];
   let cursor: string | undefined;
   do {
-    const page = await env.CONFIG_KV.list({ cursor });
-    const loaded = await Promise.all(
-      page.keys
-        .filter((item) => item.name !== INDEX_KEY)
-        .map(async (item) => {
-          const raw = await env.CONFIG_KV.get(item.name, "text");
-          if (raw === null) return null;
-          const config = parseStoredConfig(raw);
-          if (!config) return null;
-          return {
-            key: item.name,
-            format: config.format,
-            visibility: config.visibility,
-            updatedAt: config.updatedAt,
-          };
-        }),
-    );
-    for (const entry of loaded) {
-      if (entry) entries.push(entry);
+    const page = await env.CONFIG_KV.list({ prefix: WORKSPACE_PREFIX, cursor });
+    for (const item of page.keys) {
+      const name = item.name.slice(WORKSPACE_PREFIX.length);
+      if (!name.includes(":")) names.push(name);
     }
     cursor = page.list_complete ? undefined : page.cursor;
   } while (cursor);
-  return entries;
+  await env.CONFIG_KV.put(WORKSPACE_INDEX_KEY, JSON.stringify(names));
+  return names;
 }
 
-async function loadConfigIndex(env: Env): Promise<ConfigIndexEntry[]> {
-  const raw = await env.CONFIG_KV.get(INDEX_KEY, "text");
+async function loadWorkspaceNames(env: Env): Promise<string[]> {
+  const raw = await env.CONFIG_KV.get(WORKSPACE_INDEX_KEY, "text");
   if (raw !== null) {
-    const parsed = parseIndex(raw);
+    const parsed = parseWorkspaceNames(raw);
     if (parsed) return parsed;
   }
-  const entries = await scanConfigIndex(env);
-  await env.CONFIG_KV.put(INDEX_KEY, JSON.stringify(entries));
-  return entries;
+  return await rebuildWorkspaceNames(env);
 }
 
-async function saveConfigIndexEntry(env: Env, entry: ConfigIndexEntry): Promise<void> {
-  const entries = await loadConfigIndex(env);
-  const next = entries.filter((item) => item.key !== entry.key);
-  next.push(entry);
-  await env.CONFIG_KV.put(INDEX_KEY, JSON.stringify(next));
-}
-
-async function removeConfigIndexEntry(env: Env, key: string): Promise<void> {
-  const entries = await loadConfigIndex(env);
-  const next = entries.filter((item) => item.key !== key);
-  await env.CONFIG_KV.put(INDEX_KEY, JSON.stringify(next));
-}
-
-function generateKey(): string {
-  const bytes = new Uint8Array(24);
+function generateApiKey(): string {
+  const bytes = new Uint8Array(32);
   crypto.getRandomValues(bytes);
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return `cw_${btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
 }
 
-function decodeSegment(segment: string): string | null {
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    return null;
+function hasApiKey(workspace: WorkspaceRecord, candidate: string | null): boolean {
+  if (!candidate) return false;
+  let matched = false;
+  for (const entry of workspace.apiKeys) {
+    if (safeEqual(entry.key, candidate)) matched = true;
   }
+  return matched;
 }
 
-type LoadedConfig =
-  | { status: "ok"; config: StoredConfig }
-  | { status: "missing" }
-  | { status: "corrupted" };
-
-async function loadStoredConfig(env: Env, key: string): Promise<LoadedConfig> {
-  const raw = await env.CONFIG_KV.get(key, "text");
-  if (raw === null) return { status: "missing" };
-  const config = parseStoredConfig(raw);
-  if (!config) return { status: "corrupted" };
-  return { status: "ok", config };
-}
-
-function configResponse(config: StoredConfig): Response {
+function fileResponse(file: StoredFile): Response {
   const headers = new Headers(READ_CORS_HEADERS);
-  headers.set("Content-Type", `${CONTENT_TYPES[config.format]}; charset=utf-8`);
+  headers.set("Content-Type", `${CONTENT_TYPES[file.format]}; charset=utf-8`);
   headers.set("Cache-Control", "no-store");
-  headers.set("X-Config-Format", config.format);
-  headers.set("X-Config-Visibility", config.visibility);
+  headers.set("X-Config-Format", file.format);
+  headers.set("X-Config-Visibility", file.visibility);
   headers.set("X-Content-Type-Options", "nosniff");
-  return new Response(config.content, { status: 200, headers });
+  return new Response(file.content, { status: 200, headers });
 }
 
-async function handleReadConfig(request: Request, env: Env, keyFromPath?: string): Promise<Response> {
-  if (request.method === "OPTIONS") {
-    return new Response(null, { status: 204, headers: READ_CORS_HEADERS });
-  }
+async function loadWorkspaceFile(
+  env: Env,
+  name: string,
+  key: string,
+): Promise<{ workspace: WorkspaceRecord; file: StoredFile } | null> {
+  const workspace = await loadWorkspace(env, name);
+  if (!workspace) return null;
+  const file = await loadFile(env, name, key);
+  if (!file) return null;
+  return { workspace, file };
+}
 
-  const key = keyFromPath || getBearerToken(request) || request.headers.get("X-API-Key") || "";
-  if (!key || !isValidKey(key)) {
+function notFoundResponse(): Response {
+  return jsonResponse({ error: "配置不存在" }, 404, READ_CORS_HEADERS);
+}
+
+// GET /api/w/:workspace/:key —— 需要该工作区的 API Key
+async function handleReadFile(request: Request, env: Env, name: string, key: string): Promise<Response> {
+  const workspace = isValidName(name) ? await loadWorkspace(env, name) : null;
+  // 工作区不存在与 API Key 无效返回相同结果，避免暴露工作区是否存在
+  const apiKey = getBearerToken(request) || request.headers.get("X-API-Key");
+  if (!workspace || !hasApiKey(workspace, apiKey)) {
     return jsonResponse({ error: "缺少或无效的 API Key" }, 401, READ_CORS_HEADERS);
   }
-
-  const loaded = await loadStoredConfig(env, key);
-  if (loaded.status === "missing") {
-    return jsonResponse({ error: "配置不存在" }, 404, READ_CORS_HEADERS);
-  }
-  if (loaded.status === "corrupted") {
-    console.error(`KV value for key "${key}" is corrupted`);
-    return jsonResponse({ error: "配置数据已损坏" }, 500, READ_CORS_HEADERS);
-  }
-  return configResponse(loaded.config);
+  if (!isValidName(key)) return notFoundResponse();
+  const file = await loadFile(env, name, key);
+  if (!file) return notFoundResponse();
+  return fileResponse(file);
 }
 
-async function handleReadPublicConfig(request: Request, env: Env, keyFromPath?: string): Promise<Response> {
-  if (request.method === "OPTIONS") {
-    return new Response(null, { status: 204, headers: READ_CORS_HEADERS });
-  }
-
-  if (!keyFromPath || !isValidKey(keyFromPath)) {
-    return jsonResponse({ error: "配置不存在" }, 404, READ_CORS_HEADERS);
-  }
-
-  const loaded = await loadStoredConfig(env, keyFromPath);
-  if (loaded.status === "missing") {
-    return jsonResponse({ error: "配置不存在" }, 404, READ_CORS_HEADERS);
-  }
-  if (loaded.status === "corrupted") {
-    console.error(`KV value for key "${keyFromPath}" is corrupted`);
-    return jsonResponse({ error: "配置数据已损坏" }, 500, READ_CORS_HEADERS);
-  }
-  if (loaded.config.visibility !== "public") {
-    return jsonResponse({ error: "配置不存在" }, 404, READ_CORS_HEADERS);
-  }
-  return configResponse(loaded.config);
+// GET /api/public/:workspace/:key —— 仅公开文件，无需任何 Key
+async function handleReadPublicFile(env: Env, name: string, key: string): Promise<Response> {
+  if (!isValidName(name) || !isValidName(key)) return notFoundResponse();
+  const loaded = await loadWorkspaceFile(env, name, key);
+  if (!loaded || loaded.file.visibility !== "public") return notFoundResponse();
+  return fileResponse(loaded.file);
 }
 
-async function readJsonBody(request: Request): Promise<{ ok: true; value: unknown } | { ok: false }> {
+type JsonBody = { ok: true; body: Record<string, unknown> } | { ok: false; error: string };
+
+async function readJsonObject(request: Request): Promise<JsonBody> {
+  const text = await request.text();
+  if (text.trim() === "") return { ok: true, body: {} };
   try {
-    return { ok: true, value: await request.json() };
+    const value: unknown = JSON.parse(text);
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      return { ok: false, error: "请求体必须是 JSON 对象" };
+    }
+    return { ok: true, body: value as Record<string, unknown> };
   } catch {
-    return { ok: false };
+    return { ok: false, error: "请求体必须是合法的 JSON" };
   }
 }
 
+function methodNotAllowed(allow: string): Response {
+  return jsonResponse({ error: "Method Not Allowed" }, 405, { Allow: allow });
+}
+
+async function createWorkspace(request: Request, env: Env): Promise<Response> {
+  const parsed = await readJsonObject(request);
+  if (!parsed.ok) return jsonResponse({ error: parsed.error }, 400);
+
+  const name = typeof parsed.body.name === "string" ? parsed.body.name.trim() : "";
+  if (!isValidName(name)) {
+    return jsonResponse({ error: `无效的工作区名称。${NAME_RULE}` }, 400);
+  }
+  if ((await loadWorkspace(env, name)) !== null) {
+    return jsonResponse({ error: "工作区已存在" }, 409);
+  }
+
+  const workspace: WorkspaceRecord = {
+    name,
+    createdAt: new Date().toISOString(),
+    apiKeys: [],
+    files: [],
+  };
+  await saveWorkspace(env, workspace);
+
+  const names = await loadWorkspaceNames(env);
+  if (!names.includes(name)) {
+    await env.CONFIG_KV.put(WORKSPACE_INDEX_KEY, JSON.stringify([...names, name]));
+  }
+  return jsonResponse(workspace, 201);
+}
+
+async function deleteWorkspace(env: Env, name: string): Promise<Response> {
+  const workspace = await loadWorkspace(env, name);
+  if (!workspace) return jsonResponse({ error: "工作区不存在" }, 404);
+
+  await Promise.all(
+    workspace.files.map((file) => env.CONFIG_KV.delete(fileKey(name, file.key))),
+  );
+  await env.CONFIG_KV.delete(workspaceKey(name));
+
+  const names = await loadWorkspaceNames(env);
+  await env.CONFIG_KV.put(
+    WORKSPACE_INDEX_KEY,
+    JSON.stringify(names.filter((item) => item !== name)),
+  );
+  return jsonResponse({ ok: true });
+}
+
+async function createApiKey(
+  request: Request,
+  env: Env,
+  workspace: WorkspaceRecord,
+): Promise<Response> {
+  const parsed = await readJsonObject(request);
+  if (!parsed.ok) return jsonResponse({ error: parsed.error }, 400);
+
+  const label = parsed.body.label === undefined ? "" : parsed.body.label;
+  if (typeof label !== "string" || label.length > MAX_LABEL_LENGTH) {
+    return jsonResponse({ error: `label 必须是长度不超过 ${MAX_LABEL_LENGTH} 的字符串` }, 400);
+  }
+
+  let key: string;
+  do {
+    key = generateApiKey();
+  } while (workspace.apiKeys.some((entry) => entry.key === key));
+
+  const entry: ApiKeyEntry = { key, label: label.trim(), createdAt: new Date().toISOString() };
+  workspace.apiKeys.push(entry);
+  await saveWorkspace(env, workspace);
+  return jsonResponse(entry, 201);
+}
+
+async function deleteApiKey(
+  env: Env,
+  workspace: WorkspaceRecord,
+  key: string,
+): Promise<Response> {
+  const remaining = workspace.apiKeys.filter((entry) => entry.key !== key);
+  if (remaining.length === workspace.apiKeys.length) {
+    return jsonResponse({ error: "API Key 不存在" }, 404);
+  }
+  workspace.apiKeys = remaining;
+  await saveWorkspace(env, workspace);
+  return jsonResponse({ ok: true });
+}
+
+async function createFile(
+  request: Request,
+  env: Env,
+  workspace: WorkspaceRecord,
+): Promise<Response> {
+  const parsed = await readJsonObject(request);
+  if (!parsed.ok) return jsonResponse({ error: parsed.error }, 400);
+
+  const key = typeof parsed.body.key === "string" ? parsed.body.key.trim() : "";
+  if (!isValidName(key)) {
+    return jsonResponse({ error: `无效的 Key。${NAME_RULE}` }, 400);
+  }
+  if (workspace.files.some((file) => file.key === key)) {
+    return jsonResponse({ error: "该 Key 已存在" }, 409);
+  }
+  const visibility = parsed.body.visibility ?? "private";
+  if (!isVisibility(visibility)) {
+    return jsonResponse({ error: "visibility 必须是 private / public" }, 400);
+  }
+
+  const file: StoredFile = {
+    format: "text",
+    validation: "auto",
+    content: "",
+    visibility,
+    updatedAt: new Date().toISOString(),
+  };
+  await env.CONFIG_KV.put(fileKey(workspace.name, key), JSON.stringify(file));
+  workspace.files.push({
+    key,
+    format: file.format,
+    visibility: file.visibility,
+    updatedAt: file.updatedAt,
+  });
+  await saveWorkspace(env, workspace);
+  return jsonResponse({ key, ...file }, 201);
+}
+
+async function upsertFile(
+  request: Request,
+  env: Env,
+  workspace: WorkspaceRecord,
+  key: string,
+): Promise<Response> {
+  const parsed = await readJsonObject(request);
+  if (!parsed.ok) return jsonResponse({ error: parsed.error }, 400);
+  const body = parsed.body;
+
+  if (typeof body.content !== "string") {
+    return jsonResponse({ error: "content 必须是字符串" }, 400);
+  }
+  if (body.content.length > MAX_CONTENT_LENGTH) {
+    return jsonResponse({ error: `配置内容不能超过 ${MAX_CONTENT_LENGTH} 个字符` }, 400);
+  }
+  const validation = body.validation ?? "auto";
+  if (!isValidation(validation)) {
+    return jsonResponse({ error: `validation 必须是 ${VALIDATIONS.join(" / ")}` }, 400);
+  }
+  const resolved = resolveFormat(validation, body.content);
+  if (!resolved.ok) return jsonResponse({ error: resolved.error }, 400);
+
+  let visibility: ConfigVisibility;
+  if (body.visibility === undefined) {
+    const existing = await loadFile(env, workspace.name, key);
+    visibility = existing?.visibility ?? "private";
+  } else if (isVisibility(body.visibility)) {
+    visibility = body.visibility;
+  } else {
+    return jsonResponse({ error: "visibility 必须是 private / public" }, 400);
+  }
+
+  const file: StoredFile = {
+    format: resolved.format,
+    validation,
+    content: body.content,
+    visibility,
+    updatedAt: new Date().toISOString(),
+  };
+  await env.CONFIG_KV.put(fileKey(workspace.name, key), JSON.stringify(file));
+
+  workspace.files = [
+    ...workspace.files.filter((entry) => entry.key !== key),
+    { key, format: file.format, visibility: file.visibility, updatedAt: file.updatedAt },
+  ];
+  await saveWorkspace(env, workspace);
+  return jsonResponse({ key, ...file });
+}
+
+async function handleFile(
+  request: Request,
+  env: Env,
+  workspace: WorkspaceRecord,
+  key: string,
+): Promise<Response> {
+  if (!isValidName(key)) {
+    return jsonResponse({ error: `无效的 Key。${NAME_RULE}` }, 400);
+  }
+
+  if (request.method === "GET") {
+    const file = await loadFile(env, workspace.name, key);
+    if (!file) return jsonResponse({ error: "配置不存在" }, 404);
+    return jsonResponse({ key, ...file });
+  }
+
+  if (request.method === "PUT") {
+    return await upsertFile(request, env, workspace, key);
+  }
+
+  if (request.method === "DELETE") {
+    await env.CONFIG_KV.delete(fileKey(workspace.name, key));
+    workspace.files = workspace.files.filter((entry) => entry.key !== key);
+    await saveWorkspace(env, workspace);
+    return jsonResponse({ ok: true });
+  }
+
+  return methodNotAllowed("GET, PUT, DELETE");
+}
+
+// /api/admin/workspaces...
 async function handleAdmin(request: Request, env: Env, segments: string[]): Promise<Response> {
   if (!env.ADMIN_TOKEN) {
     return jsonResponse({ error: "服务端未配置 ADMIN_TOKEN" }, 503);
@@ -306,176 +571,112 @@ async function handleAdmin(request: Request, env: Env, segments: string[]): Prom
     return jsonResponse({ error: "管理令牌无效" }, 401);
   }
 
-  // /api/admin/configs
-  if (segments.length === 3 && segments[2] === "configs") {
-    if (request.method !== "GET") {
-      return jsonResponse({ error: "Method Not Allowed" }, 405, { Allow: "GET" });
-    }
-    const configs = await loadConfigIndex(env);
-    configs.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    return jsonResponse({ configs });
+  if (segments[2] !== "workspaces") {
+    return jsonResponse({ error: "Not Found" }, 404);
   }
 
-  // /api/admin/keys
-  if (segments.length === 3 && segments[2] === "keys") {
-    if (request.method !== "POST") {
-      return jsonResponse({ error: "Method Not Allowed" }, 405, { Allow: "POST" });
-    }
-    let body: Record<string, unknown> = {};
-    const text = await request.text();
-    if (text.trim()) {
-      try {
-        const parsed: unknown = JSON.parse(text);
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          body = parsed as Record<string, unknown>;
-        } else {
-          return jsonResponse({ error: "请求体必须是 JSON 对象" }, 400);
-        }
-      } catch {
-        return jsonResponse({ error: "请求体必须是合法的 JSON" }, 400);
-      }
-    }
-
-    const format = body.format ?? "json";
-    if (!isFormat(format)) {
-      return jsonResponse({ error: `format 必须是 ${FORMATS.join(" / ")}` }, 400);
-    }
-    const visibility = body.visibility ?? "private";
-    if (!isVisibility(visibility)) {
-      return jsonResponse({ error: "visibility 必须是 private / public" }, 400);
-    }
-
-    let key: string;
-    if (typeof body.key === "string" && body.key.trim() !== "") {
-      key = body.key.trim();
-      if (!isValidKey(key)) {
-        return jsonResponse(
-          { error: "Key 只能包含字母、数字、点、下划线和连字符，以字母或数字开头，最长 128 个字符" },
-          400,
-        );
-      }
-      if ((await env.CONFIG_KV.get(key)) !== null) {
-        return jsonResponse({ error: "该 Key 已存在" }, 409);
-      }
-    } else {
-      do {
-        key = generateKey();
-      } while ((await env.CONFIG_KV.get(key)) !== null);
-    }
-
-    const content = DEFAULT_CONTENT[format];
-    const updatedAt = new Date().toISOString();
-    const config: StoredConfig = { format, content, visibility, updatedAt };
-    await env.CONFIG_KV.put(key, JSON.stringify(config), {
-      metadata: { format, visibility, updatedAt } satisfies ConfigMeta,
-    });
-    await saveConfigIndexEntry(env, { key, format, visibility, updatedAt });
-    return jsonResponse({ key, ...config }, 201);
-  }
-
-  // /api/admin/configs/:key
-  if (segments.length === 4 && segments[2] === "configs") {
-    const key = decodeSegment(segments[3]);
-    if (!key || !isValidKey(key)) {
-      return jsonResponse({ error: "无效的 Key" }, 400);
-    }
-
+  if (segments.length === 3) {
     if (request.method === "GET") {
-      const raw = await env.CONFIG_KV.get(key, "text");
-      if (raw === null) return jsonResponse({ error: "配置不存在" }, 404);
-      const config = parseStoredConfig(raw);
-      if (!config) return jsonResponse({ error: "配置数据已损坏" }, 500);
-      return jsonResponse({ key, ...config });
+      return jsonResponse({ workspaces: await loadWorkspaceNames(env) });
     }
-
-    if (request.method === "PUT") {
-      const parsed = await readJsonBody(request);
-      if (!parsed.ok) return jsonResponse({ error: "请求体必须是合法的 JSON" }, 400);
-      const body = parsed.value as { format?: unknown; content?: unknown; visibility?: unknown };
-      if (!body || typeof body !== "object" || Array.isArray(body)) {
-        return jsonResponse({ error: "请求体必须是 JSON 对象" }, 400);
-      }
-      if (!isFormat(body.format)) {
-        return jsonResponse({ error: `format 必须是 ${FORMATS.join(" / ")}` }, 400);
-      }
-      if (typeof body.content !== "string") {
-        return jsonResponse({ error: "content 必须是字符串" }, 400);
-      }
-      if (body.content.length > MAX_CONTENT_LENGTH) {
-        return jsonResponse({ error: `配置内容不能超过 ${MAX_CONTENT_LENGTH} 个字符` }, 400);
-      }
-      const validationError = validateContent(body.format, body.content);
-      if (validationError) {
-        return jsonResponse({ error: `${body.format.toUpperCase()} 解析失败：${validationError}` }, 400);
-      }
-
-      let visibility: ConfigVisibility;
-      if (body.visibility === undefined) {
-        const existing = await loadStoredConfig(env, key);
-        visibility = existing.status === "ok" ? existing.config.visibility : "private";
-      } else if (isVisibility(body.visibility)) {
-        visibility = body.visibility;
-      } else {
-        return jsonResponse({ error: "visibility 必须是 private / public" }, 400);
-      }
-
-      const updatedAt = new Date().toISOString();
-      const config: StoredConfig = { format: body.format, content: body.content, visibility, updatedAt };
-      await env.CONFIG_KV.put(key, JSON.stringify(config), {
-        metadata: { format: config.format, visibility, updatedAt } satisfies ConfigMeta,
-      });
-      await saveConfigIndexEntry(env, { key, format: config.format, visibility, updatedAt });
-      return jsonResponse({ key, ...config });
+    if (request.method === "POST") {
+      return await createWorkspace(request, env);
     }
+    return methodNotAllowed("GET, POST");
+  }
 
+  const name = segments[3];
+  if (!isValidName(name)) {
+    return jsonResponse({ error: `无效的工作区名称。${NAME_RULE}` }, 400);
+  }
+
+  if (segments.length === 4) {
+    if (request.method === "GET") {
+      const workspace = await loadWorkspace(env, name);
+      if (!workspace) return jsonResponse({ error: "工作区不存在" }, 404);
+      return jsonResponse(workspace);
+    }
     if (request.method === "DELETE") {
-      await env.CONFIG_KV.delete(key);
-      await removeConfigIndexEntry(env, key);
-      return jsonResponse({ ok: true });
+      return await deleteWorkspace(env, name);
     }
+    return methodNotAllowed("GET, DELETE");
+  }
 
-    return jsonResponse({ error: "Method Not Allowed" }, 405, { Allow: "GET, PUT, DELETE" });
+  const workspace = await loadWorkspace(env, name);
+  if (!workspace) return jsonResponse({ error: "工作区不存在" }, 404);
+
+  const section = segments[4];
+
+  if (section === "apikeys") {
+    if (segments.length === 5) {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return await createApiKey(request, env, workspace);
+    }
+    if (segments.length === 6) {
+      if (request.method !== "DELETE") return methodNotAllowed("DELETE");
+      return await deleteApiKey(env, workspace, segments[5]);
+    }
+    return jsonResponse({ error: "Not Found" }, 404);
+  }
+
+  if (section === "files") {
+    if (segments.length === 5) {
+      if (request.method !== "POST") return methodNotAllowed("POST");
+      return await createFile(request, env, workspace);
+    }
+    if (segments.length === 6) {
+      return await handleFile(request, env, workspace, segments[5]);
+    }
+    return jsonResponse({ error: "Not Found" }, 404);
   }
 
   return jsonResponse({ error: "Not Found" }, 404);
 }
 
+function decodeSegments(pathname: string): string[] | null {
+  const segments: string[] = [];
+  for (const raw of pathname.split("/")) {
+    if (raw === "") continue;
+    try {
+      segments.push(decodeURIComponent(raw));
+    } catch {
+      return null;
+    }
+  }
+  return segments;
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    const segments = url.pathname.split("/").filter(Boolean);
+    const segments = decodeSegments(url.pathname);
 
     try {
-      if (segments[0] === "api") {
-        if (segments[1] === "config") {
-          if (request.method !== "GET" && request.method !== "OPTIONS") {
-            return jsonResponse({ error: "Method Not Allowed" }, 405, { ...READ_CORS_HEADERS, Allow: "GET, OPTIONS" });
+      if (segments && segments[0] === "api") {
+        if (segments[1] === "w" || segments[1] === "public") {
+          if (request.method === "OPTIONS") {
+            return new Response(null, { status: 204, headers: READ_CORS_HEADERS });
           }
-          if (segments.length > 3) {
+          if (request.method !== "GET") {
+            return jsonResponse(
+              { error: "Method Not Allowed" },
+              405,
+              { ...READ_CORS_HEADERS, Allow: "GET, OPTIONS" },
+            );
+          }
+          if (segments.length !== 4) {
             return jsonResponse({ error: "Not Found" }, 404, READ_CORS_HEADERS);
           }
-          const keyFromPath = segments[2] === undefined ? undefined : decodeSegment(segments[2]);
-          if (keyFromPath === null) {
-            return jsonResponse({ error: "缺少或无效的 API Key" }, 401, READ_CORS_HEADERS);
-          }
-          return await handleReadConfig(request, env, keyFromPath);
+          const [name, key] = [segments[2], segments[3]];
+          return segments[1] === "w"
+            ? await handleReadFile(request, env, name, key)
+            : await handleReadPublicFile(env, name, key);
         }
-        if (segments[1] === "public") {
-          if (request.method !== "GET" && request.method !== "OPTIONS") {
-            return jsonResponse({ error: "Method Not Allowed" }, 405, { ...READ_CORS_HEADERS, Allow: "GET, OPTIONS" });
-          }
-          if (segments.length !== 3) {
-            return jsonResponse({ error: "Not Found" }, 404, READ_CORS_HEADERS);
-          }
-          const keyFromPath = decodeSegment(segments[2]);
-          if (keyFromPath === null) {
-            return jsonResponse({ error: "配置不存在" }, 404, READ_CORS_HEADERS);
-          }
-          return await handleReadPublicConfig(request, env, keyFromPath);
-        }
+
         if (segments[1] === "admin") {
           return await handleAdmin(request, env, segments);
         }
+
         return jsonResponse({ error: "Not Found" }, 404);
       }
 

@@ -12,7 +12,7 @@
       <form id="login-form" class="login-card">
         <div class="login-logo">CW</div>
         <h1>Config Workers</h1>
-        <p class="muted">输入管理令牌（ADMIN_TOKEN）管理配置文件</p>
+        <p class="muted">输入管理令牌（ADMIN_TOKEN）管理配置</p>
         <input id="login-token" type="password" autocomplete="current-password" placeholder="管理令牌" required />
         <button type="submit" class="primary">进入</button>
         <p id="login-error" class="error" hidden></p>
@@ -21,52 +21,76 @@
 
     <div id="app-view" class="app" hidden>
       <aside class="sidebar">
-        <div class="sidebar-header">
+        <header class="sidebar-header">
           <div>
             <h1>Config Workers</h1>
             <p class="muted small">个人配置中心</p>
           </div>
           <button id="logout-button" class="ghost small-btn" type="button">退出</button>
-        </div>
+        </header>
 
-        <div class="sidebar-actions">
-          <button id="new-key-button" class="primary" type="button">+ 申请新 Key</button>
-        </div>
+        <section class="panel">
+          <div class="panel-header">
+            <h2>工作区</h2>
+            <button id="new-workspace-button" class="ghost small-btn" type="button">+ 新建</button>
+          </div>
+          <form id="new-workspace-form" class="inline-form" hidden>
+            <input id="new-workspace-name" type="text" placeholder="工作区名称" maxlength="128" autocomplete="off" />
+            <div class="row">
+              <button type="submit" class="primary">创建</button>
+              <button type="button" id="cancel-new-workspace" class="ghost">取消</button>
+            </div>
+            <p id="new-workspace-error" class="error" hidden></p>
+          </form>
+          <div id="workspace-list" class="item-list"></div>
+        </section>
 
-        <form id="new-key-form" class="new-key-form" hidden>
-          <label>
-            格式
-            <select id="new-key-format">
-              <option value="json">JSON</option>
-              <option value="yaml">YAML</option>
-              <option value="toml">TOML</option>
-              <option value="text">纯文本（不校验）</option>
-            </select>
-          </label>
+        <section class="panel">
+          <div class="panel-header">
+            <h2>API Key</h2>
+            <button id="new-apikey-button" class="ghost small-btn" type="button">+ 申请</button>
+          </div>
+          <form id="new-apikey-form" class="inline-form" hidden>
+            <input id="new-apikey-label" type="text" placeholder="备注（可选）" maxlength="64" autocomplete="off" />
+            <div class="row">
+              <button type="submit" class="primary">申请</button>
+              <button type="button" id="cancel-new-apikey" class="ghost">取消</button>
+            </div>
+            <p id="new-apikey-error" class="error" hidden></p>
+          </form>
+          <div id="apikey-list" class="item-list"></div>
+        </section>
+      </aside>
+
+      <section class="files-pane">
+        <div class="pane-header">
+          <h2 id="files-title">文件</h2>
+          <div class="pane-actions">
+            <button id="delete-workspace-button" class="danger small-btn" type="button">删除工作区</button>
+            <button id="new-file-button" class="ghost small-btn" type="button">+ 新建文件</button>
+          </div>
+        </div>
+        <form id="new-file-form" class="inline-form" hidden>
+          <input id="new-file-key" type="text" placeholder="Key" maxlength="128" autocomplete="off" />
           <label>
             可见性
-            <select id="new-key-visibility">
-              <option value="private">私有（需 Key 读取）</option>
+            <select id="new-file-visibility">
+              <option value="private">私有（需 API Key 读取）</option>
               <option value="public">公开（无需 Key 读取）</option>
             </select>
           </label>
-          <label>
-            自定义 Key（留空自动生成）
-            <input id="new-key-value" type="text" placeholder="例如 my-app-config" maxlength="128" />
-          </label>
           <div class="row">
             <button type="submit" class="primary">创建</button>
-            <button type="button" id="cancel-new-key" class="ghost">取消</button>
+            <button type="button" id="cancel-new-file" class="ghost">取消</button>
           </div>
-          <p id="new-key-error" class="error" hidden></p>
+          <p id="new-file-error" class="error" hidden></p>
         </form>
-
-        <div id="config-list" class="config-list"></div>
-      </aside>
+        <div id="file-list" class="item-list"></div>
+      </section>
 
       <main class="editor-pane">
         <div id="empty-state" class="empty-state">
-          <p>选择左侧配置，或申请一个新 Key</p>
+          <p>选择左侧文件，或新建一个文件</p>
         </div>
 
         <section id="editor" class="editor" hidden>
@@ -76,8 +100,7 @@
               <span id="dirty-badge" class="badge warn" hidden>未保存</span>
             </div>
             <div class="editor-actions">
-              <button id="copy-key-button" class="ghost" type="button">复制 Key</button>
-              <button id="delete-button" class="danger" type="button">删除</button>
+              <button id="delete-button" class="danger" type="button">删除文件</button>
               <button id="save-button" class="primary" type="button">保存</button>
             </div>
           </header>
@@ -85,32 +108,36 @@
           <div class="editor-meta">
             <div class="editor-controls">
               <label>
-                格式
-                <select id="format-select">
+                校验类型
+                <select id="validation-select">
+                  <option value="auto">自动推断</option>
                   <option value="json">JSON</option>
                   <option value="yaml">YAML</option>
                   <option value="toml">TOML</option>
-                  <option value="text">纯文本（不校验）</option>
+                  <option value="text">纯文本</option>
                 </select>
               </label>
               <label>
                 可见性
                 <select id="visibility-select">
-                  <option value="private">私有（需 Key 读取）</option>
+                  <option value="private">私有（需 API Key 读取）</option>
                   <option value="public">公开（无需 Key 读取）</option>
                 </select>
               </label>
             </div>
-            <span id="updated-at" class="muted small"></span>
+            <span class="editor-status">
+              <span id="current-format"></span>
+              <span id="updated-at" class="muted small"></span>
+            </span>
           </div>
 
           <div class="editor-body">
-            <textarea id="content-input" spellcheck="false" wrap="off" placeholder="在此编辑配置..."></textarea>
+            <textarea id="content-input" spellcheck="false" wrap="off" placeholder="在此编写 Value..."></textarea>
           </div>
 
           <footer class="editor-footer">
             <div class="fetch-info">
-              <span id="fetch-label" class="muted small">读取地址</span>
+              <span id="fetch-label" class="muted small"></span>
               <code id="fetch-url" class="fetch-url"></code>
               <button id="copy-url-button" class="ghost small-btn" type="button">复制</button>
             </div>

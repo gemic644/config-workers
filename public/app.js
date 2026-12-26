@@ -2,11 +2,10 @@ const TOKEN_STORAGE_KEY = "config_workers_admin_token";
 
 const state = {
   token: localStorage.getItem(TOKEN_STORAGE_KEY) || "",
-  configs: [],
+  workspaces: [],
+  workspace: null,
   currentKey: null,
-  savedFormat: "json",
-  savedVisibility: "private",
-  savedContent: "",
+  saved: null,
   dirty: false,
   saving: false,
 };
@@ -18,23 +17,36 @@ const els = {
   loginError: document.getElementById("login-error"),
   appView: document.getElementById("app-view"),
   logoutButton: document.getElementById("logout-button"),
-  newKeyButton: document.getElementById("new-key-button"),
-  newKeyForm: document.getElementById("new-key-form"),
-  newKeyFormat: document.getElementById("new-key-format"),
-  newKeyVisibility: document.getElementById("new-key-visibility"),
-  newKeyValue: document.getElementById("new-key-value"),
-  newKeyError: document.getElementById("new-key-error"),
-  cancelNewKey: document.getElementById("cancel-new-key"),
-  configList: document.getElementById("config-list"),
+  newWorkspaceButton: document.getElementById("new-workspace-button"),
+  newWorkspaceForm: document.getElementById("new-workspace-form"),
+  newWorkspaceName: document.getElementById("new-workspace-name"),
+  newWorkspaceError: document.getElementById("new-workspace-error"),
+  cancelNewWorkspace: document.getElementById("cancel-new-workspace"),
+  workspaceList: document.getElementById("workspace-list"),
+  newApiKeyButton: document.getElementById("new-apikey-button"),
+  newApiKeyForm: document.getElementById("new-apikey-form"),
+  newApiKeyLabel: document.getElementById("new-apikey-label"),
+  newApiKeyError: document.getElementById("new-apikey-error"),
+  cancelNewApiKey: document.getElementById("cancel-new-apikey"),
+  apiKeyList: document.getElementById("apikey-list"),
+  filesTitle: document.getElementById("files-title"),
+  newFileButton: document.getElementById("new-file-button"),
+  deleteWorkspaceButton: document.getElementById("delete-workspace-button"),
+  newFileForm: document.getElementById("new-file-form"),
+  newFileKey: document.getElementById("new-file-key"),
+  newFileVisibility: document.getElementById("new-file-visibility"),
+  newFileError: document.getElementById("new-file-error"),
+  cancelNewFile: document.getElementById("cancel-new-file"),
+  fileList: document.getElementById("file-list"),
   emptyState: document.getElementById("empty-state"),
   editor: document.getElementById("editor"),
   currentKey: document.getElementById("current-key"),
   dirtyBadge: document.getElementById("dirty-badge"),
-  copyKeyButton: document.getElementById("copy-key-button"),
   deleteButton: document.getElementById("delete-button"),
   saveButton: document.getElementById("save-button"),
-  formatSelect: document.getElementById("format-select"),
+  validationSelect: document.getElementById("validation-select"),
   visibilitySelect: document.getElementById("visibility-select"),
+  currentFormat: document.getElementById("current-format"),
   updatedAt: document.getElementById("updated-at"),
   contentInput: document.getElementById("content-input"),
   fetchLabel: document.getElementById("fetch-label"),
@@ -48,6 +60,10 @@ class ApiError extends Error {
     super(message);
     this.status = status;
   }
+}
+
+function enc(value) {
+  return encodeURIComponent(value);
 }
 
 async function api(path, options = {}) {
@@ -79,6 +95,24 @@ function formatTime(iso) {
   return date.toLocaleString("zh-CN", { hour12: false });
 }
 
+function formatName(format) {
+  return format === "text" ? "文本" : format.toUpperCase();
+}
+
+function emptyNote(text) {
+  const note = document.createElement("p");
+  note.className = "list-empty";
+  note.textContent = text;
+  return note;
+}
+
+function createBadge(text, className = "") {
+  const badge = document.createElement("span");
+  badge.className = `badge ${className}`.trim();
+  badge.textContent = text;
+  return badge;
+}
+
 function showLogin(message = "") {
   els.appView.hidden = true;
   els.loginView.hidden = false;
@@ -93,38 +127,16 @@ function showApp() {
   els.appView.hidden = false;
 }
 
-function handleUnauthorized(message = "管理令牌无效或已过期，请重新登录") {
-  state.token = "";
-  localStorage.removeItem(TOKEN_STORAGE_KEY);
-  closeEditor();
-  showLogin(message);
-}
-
 function updateDirty() {
-  state.dirty =
-    els.contentInput.value !== state.savedContent ||
-    els.formatSelect.value !== state.savedFormat ||
-    els.visibilitySelect.value !== state.savedVisibility;
+  const saved = state.saved;
+  state.dirty = Boolean(
+    saved &&
+      (els.contentInput.value !== saved.content ||
+        els.validationSelect.value !== saved.validation ||
+        els.visibilitySelect.value !== saved.visibility),
+  );
   els.dirtyBadge.hidden = !state.dirty;
   document.title = state.dirty ? "* Config Workers" : "Config Workers";
-}
-
-function updateEditorWrap() {
-  const isText = els.formatSelect.value === "text";
-  els.contentInput.wrap = isText ? "soft" : "off";
-  els.contentInput.classList.toggle("wrap", isText);
-}
-
-function updateFetchInfo() {
-  if (!state.currentKey) return;
-  const encodedKey = encodeURIComponent(state.currentKey);
-  if (els.visibilitySelect.value === "public") {
-    els.fetchLabel.textContent = "公开读取地址（无需 Key）";
-    els.fetchUrl.textContent = `${location.origin}/api/public/${encodedKey}`;
-  } else {
-    els.fetchLabel.textContent = "读取地址（URL 中含 Key）";
-    els.fetchUrl.textContent = `${location.origin}/api/config/${encodedKey}`;
-  }
 }
 
 function hideMessage() {
@@ -138,132 +150,283 @@ function showMessage(text, type) {
   els.saveMessage.hidden = false;
 }
 
-function renderList() {
-  els.configList.replaceChildren();
-  if (state.configs.length === 0) {
-    const empty = document.createElement("p");
-    empty.className = "list-empty";
-    empty.textContent = "还没有配置，点击上方按钮申请一个 Key。";
-    els.configList.append(empty);
+function renderWorkspaces() {
+  els.workspaceList.replaceChildren();
+  if (state.workspaces.length === 0) {
+    els.workspaceList.append(emptyNote("还没有工作区，点击右上角“新建”。"));
     return;
   }
 
-  for (const config of state.configs) {
+  for (const name of state.workspaces) {
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "config-item" + (config.key === state.currentKey ? " active" : "");
-    button.dataset.key = config.key;
+    button.className = "item" + (state.workspace?.name === name ? " active" : "");
+    button.dataset.name = name;
 
-    const top = document.createElement("div");
-    top.className = "config-item-top";
+    const label = document.createElement("span");
+    label.className = "item-name";
+    label.textContent = name;
+    label.title = name;
 
-    const keySpan = document.createElement("span");
-    keySpan.className = "config-key";
-    keySpan.textContent = config.key;
-    keySpan.title = config.key;
-
-    const badges = document.createElement("span");
-    badges.className = "badges";
-
-    const visibilityBadge = document.createElement("span");
-    visibilityBadge.className = `badge${config.visibility === "public" ? " public" : ""}`;
-    visibilityBadge.textContent = config.visibility === "public" ? "公开" : "私有";
-
-    const formatBadge = document.createElement("span");
-    formatBadge.className = "badge";
-    formatBadge.textContent = config.format;
-
-    badges.append(visibilityBadge, formatBadge);
-    top.append(keySpan, badges);
-
-    const meta = document.createElement("span");
-    meta.className = "muted small";
-    meta.textContent = formatTime(config.updatedAt);
-
-    button.append(top, meta);
-    button.addEventListener("click", () => openConfig(config.key));
-    els.configList.append(button);
+    button.append(label);
+    button.addEventListener("click", () => selectWorkspace(name));
+    els.workspaceList.append(button);
   }
 }
 
-async function loadConfigs() {
-  const data = await api("/api/admin/configs");
-  state.configs = Array.isArray(data.configs) ? data.configs : [];
-  renderList();
+function renderApiKeys() {
+  els.apiKeyList.replaceChildren();
+  const workspace = state.workspace;
+  els.newApiKeyButton.disabled = !workspace;
+
+  if (!workspace) {
+    els.apiKeyList.append(emptyNote("选择工作区后可管理 API Key。"));
+    return;
+  }
+  if (workspace.apiKeys.length === 0) {
+    els.apiKeyList.append(emptyNote("还没有 API Key，点击右上角“申请”。"));
+    return;
+  }
+
+  for (const entry of workspace.apiKeys) {
+    const row = document.createElement("div");
+    row.className = "apikey-item";
+
+    const main = document.createElement("div");
+    main.className = "apikey-main";
+
+    const key = document.createElement("code");
+    key.className = "apikey-key";
+    key.textContent = entry.key;
+    key.title = entry.key;
+    main.append(key);
+
+    if (entry.label) {
+      const label = document.createElement("span");
+      label.className = "muted small";
+      label.textContent = entry.label;
+      main.append(label);
+    }
+
+    const copyButton = document.createElement("button");
+    copyButton.type = "button";
+    copyButton.className = "ghost small-btn";
+    copyButton.textContent = "复制";
+    copyButton.addEventListener("click", async () => {
+      if (await copyText(entry.key)) flashButton(copyButton);
+    });
+
+    const deleteButton = document.createElement("button");
+    deleteButton.type = "button";
+    deleteButton.className = "danger small-btn";
+    deleteButton.textContent = "删除";
+    deleteButton.addEventListener("click", () => deleteApiKey(entry.key));
+
+    row.append(main, copyButton, deleteButton);
+    els.apiKeyList.append(row);
+  }
+}
+
+function renderFiles() {
+  els.fileList.replaceChildren();
+  const workspace = state.workspace;
+  els.filesTitle.textContent = workspace ? `文件 · ${workspace.name}` : "文件";
+  els.newFileButton.disabled = !workspace;
+  els.deleteWorkspaceButton.disabled = !workspace;
+
+  if (!workspace) {
+    els.fileList.append(emptyNote("选择工作区后可管理文件。"));
+    return;
+  }
+  if (workspace.files.length === 0) {
+    els.fileList.append(emptyNote("还没有文件，点击右上角“新建文件”。"));
+    return;
+  }
+
+  const files = [...workspace.files].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  for (const file of files) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "item" + (file.key === state.currentKey ? " active" : "");
+    button.dataset.key = file.key;
+
+    const top = document.createElement("div");
+    top.className = "item-top";
+
+    const name = document.createElement("span");
+    name.className = "item-name";
+    name.textContent = file.key;
+    name.title = file.key;
+
+    const badges = document.createElement("span");
+    badges.className = "badges";
+    badges.append(
+      createBadge(file.visibility === "public" ? "公开" : "私有", file.visibility === "public" ? "public" : ""),
+      createBadge(formatName(file.format)),
+    );
+
+    top.append(name, badges);
+
+    const meta = document.createElement("span");
+    meta.className = "muted small";
+    meta.textContent = formatTime(file.updatedAt);
+
+    button.append(top, meta);
+    button.addEventListener("click", () => openFile(file.key));
+    els.fileList.append(button);
+  }
+}
+
+async function loadWorkspaces() {
+  const data = await api("/api/admin/workspaces");
+  state.workspaces = Array.isArray(data.workspaces) ? data.workspaces : [];
+  renderWorkspaces();
 }
 
 function closeEditor() {
   state.currentKey = null;
-  state.savedContent = "";
-  state.savedFormat = "json";
-  state.savedVisibility = "private";
+  state.saved = null;
   els.editor.hidden = true;
   els.emptyState.hidden = false;
   els.contentInput.value = "";
-  els.formatSelect.value = "json";
-  updateEditorWrap();
-  els.visibilitySelect.value = "private";
+  hideMessage();
   updateDirty();
-  renderList();
+  renderFiles();
 }
 
-async function openConfig(key, { skipConfirm = false } = {}) {
-  if (!skipConfirm && state.dirty && !confirm("当前配置有未保存的修改，确定切换吗？")) {
+function handleUnauthorized(message = "管理令牌无效或已过期，请重新登录") {
+  state.token = "";
+  localStorage.removeItem(TOKEN_STORAGE_KEY);
+  state.workspaces = [];
+  state.workspace = null;
+  closeEditor();
+  renderWorkspaces();
+  renderApiKeys();
+  showLogin(message);
+}
+
+function applyWorkspace(workspace) {
+  state.workspace = workspace;
+  closeEditor();
+  renderWorkspaces();
+  renderApiKeys();
+}
+
+async function selectWorkspace(name, { skipConfirm = false } = {}) {
+  if (!skipConfirm && state.dirty && !confirm("当前文件有未保存的修改，确定切换工作区吗？")) {
     return;
   }
 
   try {
-    const data = await api(`/api/admin/configs/${encodeURIComponent(key)}`);
-    state.currentKey = data.key;
-    state.savedFormat = data.format;
-    state.savedVisibility = data.visibility === "public" ? "public" : "private";
-    state.savedContent = data.content;
-
-    els.currentKey.textContent = data.key;
-    els.formatSelect.value = data.format;
-    updateEditorWrap();
-    els.visibilitySelect.value = state.savedVisibility;
-    els.contentInput.value = data.content;
-    els.updatedAt.textContent = data.updatedAt ? `更新于 ${formatTime(data.updatedAt)}` : "";
-    updateFetchInfo();
-    els.emptyState.hidden = true;
-    els.editor.hidden = false;
-    hideMessage();
-    updateDirty();
-    renderList();
+    const workspace = await api(`/api/admin/workspaces/${enc(name)}`);
+    applyWorkspace(workspace);
+    if (workspace.files.length > 0) {
+      await openFile(workspace.files[0].key, { skipConfirm: true });
+    }
   } catch (error) {
     if (error.status === 401) return handleUnauthorized();
     alert(error.message);
   }
 }
 
-async function saveConfig() {
-  if (!state.currentKey || state.saving) return;
+function updateFormatLabel() {
+  const saved = state.saved;
+  if (!saved) return;
+  const source = saved.validation === "auto" ? "自动推断" : "指定类型";
+  els.currentFormat.textContent = `当前格式：${formatName(saved.format)}（${source}）`;
+}
+
+function updateWrap() {
+  const wrap = els.validationSelect.value === "text";
+  els.contentInput.wrap = wrap ? "soft" : "off";
+  els.contentInput.classList.toggle("wrap", wrap);
+}
+
+function updateFetchInfo() {
+  if (!state.workspace || !state.currentKey) return;
+  const base = `${location.origin}/api`;
+  const path = `${enc(state.workspace.name)}/${enc(state.currentKey)}`;
+  if (els.visibilitySelect.value === "public") {
+    els.fetchLabel.textContent = "公开读取地址（无需 API Key）";
+    els.fetchUrl.textContent = `${base}/public/${path}`;
+  } else {
+    els.fetchLabel.textContent = "私有读取地址（需在请求头携带 API Key）";
+    els.fetchUrl.textContent = `${base}/w/${path}`;
+  }
+}
+
+async function openFile(key, { skipConfirm = false } = {}) {
+  if (!state.workspace) return;
+  if (!skipConfirm && state.dirty && !confirm("当前文件有未保存的修改，确定切换吗？")) {
+    return;
+  }
+
+  try {
+    const data = await api(
+      `/api/admin/workspaces/${enc(state.workspace.name)}/files/${enc(key)}`,
+    );
+    state.currentKey = data.key;
+    state.saved = {
+      content: data.content,
+      validation: data.validation,
+      visibility: data.visibility,
+      format: data.format,
+    };
+
+    els.currentKey.textContent = data.key;
+    els.validationSelect.value = data.validation;
+    els.visibilitySelect.value = data.visibility;
+    els.contentInput.value = data.content;
+    els.updatedAt.textContent = data.updatedAt ? `更新于 ${formatTime(data.updatedAt)}` : "";
+    els.emptyState.hidden = true;
+    els.editor.hidden = false;
+    hideMessage();
+    updateFormatLabel();
+    updateWrap();
+    updateFetchInfo();
+    updateDirty();
+    renderFiles();
+  } catch (error) {
+    if (error.status === 401) return handleUnauthorized();
+    alert(error.message);
+  }
+}
+
+async function saveFile() {
+  if (!state.workspace || !state.currentKey || state.saving) return;
   state.saving = true;
   els.saveButton.disabled = true;
 
   try {
-    const data = await api(`/api/admin/configs/${encodeURIComponent(state.currentKey)}`, {
-      method: "PUT",
-      body: JSON.stringify({
-        format: els.formatSelect.value,
-        content: els.contentInput.value,
-        visibility: els.visibilitySelect.value,
-      }),
-    });
+    const data = await api(
+      `/api/admin/workspaces/${enc(state.workspace.name)}/files/${enc(state.currentKey)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify({
+          content: els.contentInput.value,
+          validation: els.validationSelect.value,
+          visibility: els.visibilitySelect.value,
+        }),
+      },
+    );
 
-    state.savedFormat = data.format;
-    state.savedVisibility = data.visibility === "public" ? "public" : "private";
-    state.savedContent = data.content;
+    state.saved = {
+      content: data.content,
+      validation: data.validation,
+      visibility: data.visibility,
+      format: data.format,
+    };
+    state.workspace.files = [
+      ...state.workspace.files.filter((file) => file.key !== data.key),
+      { key: data.key, format: data.format, visibility: data.visibility, updatedAt: data.updatedAt },
+    ];
+
     els.updatedAt.textContent = data.updatedAt ? `更新于 ${formatTime(data.updatedAt)}` : "";
+    updateFormatLabel();
     updateFetchInfo();
     updateDirty();
+    renderFiles();
     showMessage("已保存", "success");
-    try {
-      await loadConfigs();
-    } catch {
-      // 列表刷新失败不影响保存结果
-    }
   } catch (error) {
     if (error.status === 401) return handleUnauthorized();
     showMessage(error.message, "error");
@@ -273,26 +436,67 @@ async function saveConfig() {
   }
 }
 
-async function deleteConfig() {
-  if (!state.currentKey) return;
+async function deleteFile() {
+  if (!state.workspace || !state.currentKey) return;
   const key = state.currentKey;
-  if (!confirm(`确定删除配置 "${key}" 吗？此操作不可恢复。`)) return;
+  if (!confirm(`确定删除文件 "${key}" 吗？此操作不可恢复。`)) return;
 
   try {
-    await api(`/api/admin/configs/${encodeURIComponent(key)}`, { method: "DELETE" });
+    await api(`/api/admin/workspaces/${enc(state.workspace.name)}/files/${enc(key)}`, {
+      method: "DELETE",
+    });
   } catch (error) {
     if (error.status === 401) return handleUnauthorized();
     alert(error.message);
     return;
   }
 
-  state.configs = state.configs.filter((item) => item.key !== key);
+  state.workspace.files = state.workspace.files.filter((file) => file.key !== key);
   closeEditor();
-  try {
-    await loadConfigs();
-  } catch {
-    // 列表刷新失败不影响删除结果
+}
+
+async function deleteWorkspace() {
+  const workspace = state.workspace;
+  if (!workspace) return;
+  if (
+    !confirm(
+      `确定删除工作区 "${workspace.name}" 吗？其下的所有文件和 API Key 都会一并删除，此操作不可恢复。`,
+    )
+  ) {
+    return;
   }
+
+  try {
+    await api(`/api/admin/workspaces/${enc(workspace.name)}`, { method: "DELETE" });
+  } catch (error) {
+    if (error.status === 401) return handleUnauthorized();
+    alert(error.message);
+    return;
+  }
+
+  state.workspaces = state.workspaces.filter((name) => name !== workspace.name);
+  state.workspace = null;
+  closeEditor();
+  renderWorkspaces();
+  renderApiKeys();
+}
+
+async function deleteApiKey(key) {
+  if (!state.workspace) return;
+  if (!confirm("确定删除这个 API Key 吗？使用它的客户端将无法再读取私有文件。")) return;
+
+  try {
+    await api(`/api/admin/workspaces/${enc(state.workspace.name)}/apikeys/${enc(key)}`, {
+      method: "DELETE",
+    });
+  } catch (error) {
+    if (error.status === 401) return handleUnauthorized();
+    alert(error.message);
+    return;
+  }
+
+  state.workspace.apiKeys = state.workspace.apiKeys.filter((entry) => entry.key !== key);
+  renderApiKeys();
 }
 
 async function copyText(text) {
@@ -327,6 +531,36 @@ function flashButton(button, text = "已复制") {
   }, 1200);
 }
 
+function toggleForm(form, errorElement) {
+  form.hidden = !form.hidden;
+  errorElement.hidden = true;
+  const input = form.querySelector("input");
+  if (!form.hidden && input) input.focus();
+}
+
+function hideForm(form, errorElement) {
+  form.reset();
+  form.hidden = true;
+  errorElement.hidden = true;
+}
+
+function showFormError(errorElement, message) {
+  errorElement.textContent = message;
+  errorElement.hidden = false;
+}
+
+function reportError(error, errorElement) {
+  if (error.status === 401) {
+    handleUnauthorized();
+    return;
+  }
+  if (errorElement) {
+    showFormError(errorElement, error.message);
+  } else {
+    alert(error.message);
+  }
+}
+
 els.loginForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const token = els.loginToken.value.trim();
@@ -336,12 +570,12 @@ els.loginForm.addEventListener("submit", async (event) => {
   state.token = token;
 
   try {
-    await loadConfigs();
+    await loadWorkspaces();
     localStorage.setItem(TOKEN_STORAGE_KEY, token);
     els.loginToken.value = "";
     showApp();
-    if (state.configs.length > 0) {
-      await openConfig(state.configs[0].key, { skipConfirm: true });
+    if (state.workspaces.length > 0) {
+      await selectWorkspace(state.workspaces[0], { skipConfirm: true });
     }
   } catch (error) {
     state.token = "";
@@ -351,65 +585,107 @@ els.loginForm.addEventListener("submit", async (event) => {
 });
 
 els.logoutButton.addEventListener("click", () => {
-  if (state.dirty && !confirm("当前配置有未保存的修改，确定退出吗？")) return;
+  if (state.dirty && !confirm("当前文件有未保存的修改，确定退出吗？")) return;
   handleUnauthorized("");
 });
 
-els.newKeyButton.addEventListener("click", () => {
-  els.newKeyForm.hidden = !els.newKeyForm.hidden;
-  els.newKeyError.hidden = true;
-  if (!els.newKeyForm.hidden) els.newKeyValue.focus();
+els.newWorkspaceButton.addEventListener("click", () => {
+  toggleForm(els.newWorkspaceForm, els.newWorkspaceError);
+});
+els.cancelNewWorkspace.addEventListener("click", () => {
+  hideForm(els.newWorkspaceForm, els.newWorkspaceError);
 });
 
-els.cancelNewKey.addEventListener("click", () => {
-  els.newKeyForm.reset();
-  els.newKeyError.hidden = true;
-  els.newKeyForm.hidden = true;
-});
-
-els.newKeyForm.addEventListener("submit", async (event) => {
+els.newWorkspaceForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  els.newKeyError.hidden = true;
-
-  if (state.dirty && !confirm("当前配置有未保存的修改，确定新建并切换吗？")) return;
-
-  const payload = {
-    format: els.newKeyFormat.value,
-    visibility: els.newKeyVisibility.value,
-  };
-  const customKey = els.newKeyValue.value.trim();
-  if (customKey) payload.key = customKey;
+  els.newWorkspaceError.hidden = true;
+  const name = els.newWorkspaceName.value.trim();
+  if (!name) return;
+  if (state.dirty && !confirm("当前文件有未保存的修改，确定新建并切换工作区吗？")) return;
 
   try {
-    const created = await api("/api/admin/keys", {
+    const workspace = await api("/api/admin/workspaces", {
       method: "POST",
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ name }),
     });
-    els.newKeyForm.reset();
-    els.newKeyForm.hidden = true;
-    await loadConfigs();
-    await openConfig(created.key, { skipConfirm: true });
+    if (!state.workspaces.includes(workspace.name)) state.workspaces.push(workspace.name);
+    hideForm(els.newWorkspaceForm, els.newWorkspaceError);
+    applyWorkspace(workspace);
   } catch (error) {
-    if (error.status === 401) return handleUnauthorized();
-    els.newKeyError.textContent = error.message;
-    els.newKeyError.hidden = false;
+    reportError(error, els.newWorkspaceError);
   }
 });
 
-els.copyKeyButton.addEventListener("click", async () => {
-  if (!state.currentKey) return;
-  if (await copyText(state.currentKey)) flashButton(els.copyKeyButton);
+els.newApiKeyButton.addEventListener("click", () => {
+  if (!state.workspace) return;
+  toggleForm(els.newApiKeyForm, els.newApiKeyError);
+});
+els.cancelNewApiKey.addEventListener("click", () => {
+  hideForm(els.newApiKeyForm, els.newApiKeyError);
+});
+
+els.newApiKeyForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!state.workspace) return;
+  els.newApiKeyError.hidden = true;
+
+  try {
+    const entry = await api(`/api/admin/workspaces/${enc(state.workspace.name)}/apikeys`, {
+      method: "POST",
+      body: JSON.stringify({ label: els.newApiKeyLabel.value.trim() }),
+    });
+    state.workspace.apiKeys.push(entry);
+    hideForm(els.newApiKeyForm, els.newApiKeyError);
+    renderApiKeys();
+  } catch (error) {
+    reportError(error, els.newApiKeyError);
+  }
+});
+
+els.newFileButton.addEventListener("click", () => {
+  if (!state.workspace) return;
+  toggleForm(els.newFileForm, els.newFileError);
+});
+els.cancelNewFile.addEventListener("click", () => {
+  hideForm(els.newFileForm, els.newFileError);
+});
+
+els.newFileForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!state.workspace) return;
+  els.newFileError.hidden = true;
+  const key = els.newFileKey.value.trim();
+  if (!key) return;
+  if (state.dirty && !confirm("当前文件有未保存的修改，确定新建并切换吗？")) return;
+
+  try {
+    const file = await api(`/api/admin/workspaces/${enc(state.workspace.name)}/files`, {
+      method: "POST",
+      body: JSON.stringify({ key, visibility: els.newFileVisibility.value }),
+    });
+    state.workspace.files.push({
+      key: file.key,
+      format: file.format,
+      visibility: file.visibility,
+      updatedAt: file.updatedAt,
+    });
+    hideForm(els.newFileForm, els.newFileError);
+    await openFile(file.key, { skipConfirm: true });
+  } catch (error) {
+    reportError(error, els.newFileError);
+  }
 });
 
 els.copyUrlButton.addEventListener("click", async () => {
   if (await copyText(els.fetchUrl.textContent || "")) flashButton(els.copyUrlButton);
 });
 
-els.saveButton.addEventListener("click", saveConfig);
-els.deleteButton.addEventListener("click", deleteConfig);
+els.saveButton.addEventListener("click", saveFile);
+els.deleteButton.addEventListener("click", deleteFile);
+els.deleteWorkspaceButton.addEventListener("click", deleteWorkspace);
 
-els.formatSelect.addEventListener("change", () => {
-  updateEditorWrap();
+els.validationSelect.addEventListener("change", () => {
+  updateWrap();
   updateDirty();
 });
 els.visibilitySelect.addEventListener("change", () => {
@@ -430,7 +706,7 @@ els.contentInput.addEventListener("keydown", (event) => {
     updateDirty();
   } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
     event.preventDefault();
-    saveConfig();
+    saveFile();
   }
 });
 
@@ -448,10 +724,10 @@ async function init() {
   }
 
   try {
-    await loadConfigs();
+    await loadWorkspaces();
     showApp();
-    if (state.configs.length > 0) {
-      await openConfig(state.configs[0].key, { skipConfirm: true });
+    if (state.workspaces.length > 0) {
+      await selectWorkspace(state.workspaces[0], { skipConfirm: true });
     }
   } catch (error) {
     if (error.status === 401) {
