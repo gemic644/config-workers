@@ -109,6 +109,12 @@ function updateDirty() {
   document.title = state.dirty ? "* Config Workers" : "Config Workers";
 }
 
+function updateEditorWrap() {
+  const isText = els.formatSelect.value === "text";
+  els.contentInput.wrap = isText ? "soft" : "off";
+  els.contentInput.classList.toggle("wrap", isText);
+}
+
 function updateFetchInfo() {
   if (!state.currentKey) return;
   const encodedKey = encodeURIComponent(state.currentKey);
@@ -195,6 +201,7 @@ function closeEditor() {
   els.emptyState.hidden = false;
   els.contentInput.value = "";
   els.formatSelect.value = "json";
+  updateEditorWrap();
   els.visibilitySelect.value = "private";
   updateDirty();
   renderList();
@@ -214,6 +221,7 @@ async function openConfig(key, { skipConfirm = false } = {}) {
 
     els.currentKey.textContent = data.key;
     els.formatSelect.value = data.format;
+    updateEditorWrap();
     els.visibilitySelect.value = state.savedVisibility;
     els.contentInput.value = data.content;
     els.updatedAt.textContent = data.updatedAt ? `更新于 ${formatTime(data.updatedAt)}` : "";
@@ -393,7 +401,10 @@ els.copyUrlButton.addEventListener("click", async () => {
 els.saveButton.addEventListener("click", saveConfig);
 els.deleteButton.addEventListener("click", deleteConfig);
 
-els.formatSelect.addEventListener("change", updateDirty);
+els.formatSelect.addEventListener("change", () => {
+  updateEditorWrap();
+  updateDirty();
+});
 els.visibilitySelect.addEventListener("change", () => {
   updateFetchInfo();
   updateDirty();

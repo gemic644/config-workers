@@ -1,12 +1,12 @@
 # Config Workers
 
-基于 Cloudflare Workers + KV 的个人配置中心：每个 API Key 对应一份配置文件（JSON / YAML / TOML），支持私有（凭 Key 读取）和公开（无需 Key 读取）两种可见性，并可通过网页管理端申请 Key、编辑与删除配置。
+基于 Cloudflare Workers + KV 的个人配置中心：每个 API Key 对应一份配置文件（JSON / YAML / TOML / 纯文本），支持私有（凭 Key 读取）和公开（无需 Key 读取）两种可见性，并可通过网页管理端申请 Key、编辑与删除配置。
 
 ## 功能
 
 - 一个 Key 对应一份配置，Key 可由管理页面随机生成或自定义
 - 配置区分私有（默认，需要 Key 读取）和公开（无需 Key，通过 `/api/public/<key>` 读取）
-- 支持 JSON、YAML、TOML，保存时按所选格式校验，保留原始排版和注释
+- 支持 JSON、YAML、TOML 和纯文本（`text`，不做格式校验），保存时按所选格式校验，保留原始排版和注释
 - 读取接口返回原始配置文本，并按格式设置 `Content-Type`
 - 管理页面：令牌登录、申请新 Key、切换配置、设置可见性、编辑保存、删除、复制 Key 与读取地址
 - 读取接口支持 CORS
@@ -85,8 +85,8 @@ curl https://<your-worker>.workers.dev/api/public/<key>
 #### 响应
 
 - 成功：HTTP 200，响应体为配置原文
-- `Content-Type`：`application/json` / `application/yaml` / `application/toml`（附带 `charset=utf-8`）
-- `X-Config-Format`：`json` / `yaml` / `toml`
+- `Content-Type`：`application/json` / `application/yaml` / `application/toml` / `text/plain`（附带 `charset=utf-8`）
+- `X-Config-Format`：`json` / `yaml` / `toml` / `text`
 - `X-Config-Visibility`：`private` / `public`
 - 失败：JSON `{ "error": "..." }`，私有读取时 Key 缺失或非法返回 401，配置不存在返回 404
 
@@ -128,8 +128,8 @@ curl -X PUT https://<your-worker>.workers.dev/api/admin/configs/my-app \
 
 请求体说明：
 
-- `format` 必须是 `json`、`yaml` 或 `toml`
-- `content` 必须是字符串，最大 1 MiB（1,048,576 字符），且需通过对应格式解析校验
+- `format` 必须是 `json`、`yaml`、`toml` 或 `text`
+- `content` 必须是字符串，最大 1 MiB（1,048,576 字符）；`json` / `yaml` / `toml` 需通过对应格式解析校验，`text` 原样保存不校验
 - `visibility` 可选，必须是 `private`（默认）或 `public`；`PUT` 不传时保留原有可见性，新建时默认为 `private`
 - 自定义 `key` 只能包含字母、数字、点、下划线和连字符，以字母或数字开头，最长 128 个字符
 

@@ -441,6 +441,11 @@ label input {
   background: var(--panel);
 }
 
+#content-input.wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .editor-footer {
   border-top: 1px solid var(--border);
   background: var(--panel);

@@ -7,7 +7,7 @@ interface Env {
   ADMIN_TOKEN?: string;
 }
 
-const FORMATS = ["json", "yaml", "toml"] as const;
+const FORMATS = ["json", "yaml", "toml", "text"] as const;
 type ConfigFormat = (typeof FORMATS)[number];
 
 const VISIBILITIES = ["private", "public"] as const;
@@ -33,12 +33,14 @@ const CONTENT_TYPES: Record<ConfigFormat, string> = {
   json: "application/json",
   yaml: "application/yaml",
   toml: "application/toml",
+  text: "text/plain",
 };
 
 const DEFAULT_CONTENT: Record<ConfigFormat, string> = {
   json: "{}\n",
   yaml: "# YAML 配置\n",
   toml: "# TOML 配置\n",
+  text: "",
 };
 
 const READ_CORS_HEADERS: Record<string, string> = {
@@ -87,6 +89,7 @@ function getBearerToken(request: Request): string | null {
 }
 
 function validateContent(format: ConfigFormat, content: string): string | null {
+  if (format === "text") return null;
   try {
     if (format === "json") {
       JSON.parse(content);
