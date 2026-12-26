@@ -51,6 +51,8 @@ npm run deploy
 
 部署后打开 Worker 地址，使用 `ADMIN_TOKEN` 登录管理页面，点击“申请新 Key”即可得到第一份配置。
 
+仓库已连接 Cloudflare Workers Builds：向 `main` 分支推送提交后会自动执行 `npx wrangler deploy` 完成部署。
+
 ## API
 
 ### 读取配置
