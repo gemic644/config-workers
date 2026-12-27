@@ -12,6 +12,96 @@
 - 读取接口返回 Value 原文，并按格式设置 `Content-Type`
 - 管理页面：令牌登录、工作区与 API Key 管理、文件编辑与删除、复制读取地址
 
+## AI Agent 对接指南
+
+本节面向通过 AI 编程代理（Claude Code、Codex、Cursor 等）接入本服务的使用者。把服务地址和凭证交给 Agent，并让它阅读本节，即可直接完成配置读写，无需先操作管理页面。
+
+### 需要准备的信息
+
+| 信息 | 用途 | 获取方式 |
+| --- | --- | --- |
+| 服务地址 `url` | Worker 根地址，如 `https://<your-worker>.workers.dev` | 部署后获得 |
+| `ADMIN_TOKEN` | 创建工作区、申请/删除 API Key、增删改文件 | `wrangler secret put ADMIN_TOKEN` 设置的值 |
+| `API Key` | 读取某工作区的私有配置 | 管理页面申请，或管理 API 创建，形如 `cw_...` |
+| 工作区名 `workspace` | 配置所属工作区，区分大小写 | 创建时指定 |
+| 文件 Key `key` | 配置项标识，读取地址使用它 | 创建文件时指定 |
+
+凭证只应通过环境变量或 Secret 注入，不要写入代码、命令历史或提交到仓库。
+
+### 给 AI Agent 的提示词模板
+
+```text
+请通过 Config Workers 读写配置。接口约定见本仓库 README 的「AI Agent 对接指南」与「API」章节。
+
+- 服务地址：读取环境变量 CONFIG_URL
+- 工作区：prod
+- 读取用 API Key：读取环境变量 CONFIG_API_KEY
+- 管理令牌：读取环境变量 CONFIG_ADMIN_TOKEN
+
+要求：
+1. 读取私有配置使用 GET /api/w/<workspace>/<key>，请求头 Authorization: Bearer <API Key>。
+2. 修改配置使用管理 API，请求头 Authorization: Bearer <ADMIN_TOKEN>。
+3. 修改已有文件前先 GET 该文件，保留原有的 name、visibility、validation，再 PUT 提交完整内容。
+4. 失败时根据响应状态码和 { "error": "..." } 处理，不要猜测返回值。
+```
+
+### 最小对接流程
+
+以下命令假设已设置环境变量 `CONFIG_URL`、`CONFIG_ADMIN_TOKEN`、`CONFIG_API_KEY`：
+
+```bash
+BASE="$CONFIG_URL"
+ADMIN="Authorization: Bearer $CONFIG_ADMIN_TOKEN"
+
+# 1. 创建工作区（已存在返回 409）
+curl -sS -X POST "$BASE/api/admin/workspaces" \
+  -H "$ADMIN" -H "Content-Type: application/json" \
+  -d '{"name":"prod"}'
+
+# 2. 申请 API Key（响应中的 key 即读取凭证）
+curl -sS -X POST "$BASE/api/admin/workspaces/prod/apikeys" \
+  -H "$ADMIN" -H "Content-Type: application/json" \
+  -d '{"label":"my-app"}'
+
+# 3. 新建配置文件（name 为可选显示名称）
+curl -sS -X POST "$BASE/api/admin/workspaces/prod/files" \
+  -H "$ADMIN" -H "Content-Type: application/json" \
+  -d '{"key":"app.json","name":"应用配置","visibility":"private"}'
+
+# 4. 写入 Value（content 为字符串）
+curl -sS -X PUT "$BASE/api/admin/workspaces/prod/files/app.json" \
+  -H "$ADMIN" -H "Content-Type: application/json" \
+  --data-binary '{"content":"{\n  \"name\": \"demo\"\n}\n","validation":"json","visibility":"private"}'
+
+# 5. 读取私有配置：响应体即 Value 原文
+curl -sS -H "Authorization: Bearer $CONFIG_API_KEY" "$BASE/api/w/prod/app.json"
+
+# 公开配置可匿名读取
+curl -sS "$BASE/api/public/prod/app.json"
+```
+
+在代码中读取配置（TypeScript / JavaScript）：
+
+```ts
+const res = await fetch(
+  `${baseUrl}/api/w/${encodeURIComponent(workspace)}/${encodeURIComponent(key)}`,
+  { headers: { Authorization: `Bearer ${apiKey}` } },
+);
+if (!res.ok) throw new Error(`Config Workers ${res.status}: ${await res.text()}`);
+const value = await res.text();
+```
+
+### Agent 对接注意事项
+
+- 读取私有文件用 `/api/w/:ws/:key`，携带 `Authorization: Bearer <API Key>` 或 `X-API-Key: <API Key>`；`ADMIN_TOKEN` 只用于 `/api/admin/*`。
+- 公开文件用 `/api/public/:ws/:key`，无需任何凭证；私有文件或不存在的文件在该地址统一返回 404。
+- `PUT /files/:key` 必须提供字符串 `content`；即使只改名称或可见性也要带上当前 `content`。
+- `PUT` 不传 `name` / `visibility` 时保留原值；不传 `validation` 时按 `auto` 重新推断格式并覆盖原校验类型，因此修改 YAML 等文件时应显式传入原 `validation`。
+- `auto` 只推断 JSON 与 TOML，不推断 YAML；YAML 必须显式传 `validation: "yaml"`，否则按纯文本返回。
+- 工作区名与文件 Key 必须匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`；文件 `content` 最大 1 MiB。
+- 读取响应带 `X-Config-Format`（`json` / `yaml` / `toml` / `text`）与 `X-Config-Visibility`（`private` / `public`），可用于决定如何解析响应体。
+- KV 是最终一致的：写入后短时间内其他边缘节点可能读到旧值，重试读取即可。
+
 ## 目录结构
 
 ```
@@ -111,6 +201,20 @@ curl https://<your-worker>.workers.dev/api/public/<workspace>/<key>
 - 失败：JSON `{ "error": "..." }`
 
 读取接口允许跨域（`Access-Control-Allow-Origin: *`，方法 `GET, OPTIONS`，请求头 `Authorization, X-API-Key`）。
+
+#### 错误响应
+
+失败时返回 JSON `{ "error": "错误说明" }`：
+
+| 状态码 | 含义 |
+| --- | --- |
+| 400 | 请求参数无效或内容校验失败 |
+| 401 | 管理令牌缺失/无效，或 API Key 缺失/无效 |
+| 404 | 工作区、文件或 API Key 不存在（公开地址读取私有文件同样返回 404） |
+| 405 | 请求方法不被允许 |
+| 409 | 工作区已存在或文件 Key 已存在 |
+| 500 | 服务器内部错误 |
+| 503 | 服务端未配置 `ADMIN_TOKEN`（仅管理接口） |
 
 ### 管理 API
 
