@@ -16,6 +16,8 @@
 
 ```
 .
+├── action.yml         GitHub Action 定义
+├── fetch.mjs          GitHub Action 入口脚本
 ├── public/            管理页面（HTML / CSS / 原生 JS）
 ├── src/index.ts       Worker：读取 API + 管理 API
 ├── wrangler.toml      Worker、KV、静态资源绑定
@@ -182,6 +184,37 @@ KV 中的键：
 | `ws:<workspace>:file:<key>` | 文件：`name`、`format`、`validation`、`content`、`visibility`、`updatedAt` |
 
 KV 的 `list()` 是最终一致的，列表统一读取显式索引；`__workspaces__` 缺失或损坏时会自动扫描重建。
+
+## GitHub Action
+
+仓库根目录提供 `action.yml`，可在 GitHub Actions 工作流中读取指定工作区与 Key 的配置值，输出为 `value`。
+
+```yaml
+- id: config
+  uses: gemic644/config-workers@main
+  with:
+    url: https://<your-worker>.workers.dev
+    workspace: prod
+    api-key: ${{ secrets.CONFIG_API_KEY }}
+    key: app.json
+
+- run: echo "${{ steps.config.outputs.value }}"
+```
+
+输入参数：
+
+| 参数 | 必填 | 说明 |
+| --- | --- | --- |
+| `url` | 是 | Config Workers 服务地址 |
+| `workspace` | 是 | 工作区名称 |
+| `api-key` | 是 | 工作区 API Key |
+| `key` | 是 | 配置文件 Key |
+
+输出参数：
+
+| 参数 | 说明 |
+| --- | --- |
+| `value` | 配置文件 Value 原文（支持多行） |
 
 ## 安全说明
 

@@ -1,0 +1,24 @@
+name: Config Workers Get Value
+description: 从 Config Workers 读取指定工作区与 Key 的配置值
+
+inputs:
+  url:
+    description: Config Workers 服务地址，例如 https://config.example.workers.dev
+    required: true
+  workspace:
+    description: 工作区名称
+    required: true
+  api-key:
+    description: 工作区 API Key，用于读取私有配置
+    required: true
+  key:
+    description: 配置文件 Key
+    required: true
+
+outputs:
+  value:
+    description: 读取到的配置 Value 原文
+
+runs:
+  using: node20
+  main: fetch.mjs
