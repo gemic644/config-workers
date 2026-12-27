@@ -17,6 +17,7 @@ const VISIBILITIES = ["private", "public"] as const;
 type ConfigVisibility = (typeof VISIBILITIES)[number];
 
 interface StoredFile {
+  name: string;
   format: ConfigFormat;
   validation: Validation;
   content: string;
@@ -32,6 +33,7 @@ interface ApiKeyEntry {
 
 interface FileEntry {
   key: string;
+  name: string;
   format: ConfigFormat;
   visibility: ConfigVisibility;
   updatedAt: string;
@@ -46,6 +48,7 @@ interface WorkspaceRecord {
 
 const MAX_CONTENT_LENGTH = 1024 * 1024;
 const MAX_LABEL_LENGTH = 64;
+const MAX_FILE_NAME_LENGTH = 128;
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const NAME_RULE = "名称只能包含字母、数字、点、下划线和连字符，以字母或数字开头，最长 128 个字符";
 
@@ -177,6 +180,7 @@ function isFileEntry(value: unknown): value is FileEntry {
   const candidate = value as Partial<FileEntry>;
   return (
     typeof candidate.key === "string" &&
+    (candidate.name === undefined || typeof candidate.name === "string") &&
     isFormat(candidate.format) &&
     isVisibility(candidate.visibility) &&
     typeof candidate.updatedAt === "string"
@@ -193,7 +197,11 @@ function parseWorkspace(raw: string): WorkspaceRecord | null {
       name: candidate.name,
       createdAt: typeof candidate.createdAt === "string" ? candidate.createdAt : "",
       apiKeys: Array.isArray(candidate.apiKeys) ? candidate.apiKeys.filter(isApiKeyEntry) : [],
-      files: Array.isArray(candidate.files) ? candidate.files.filter(isFileEntry) : [],
+      files: Array.isArray(candidate.files)
+        ? candidate.files
+            .filter(isFileEntry)
+            .map((file) => ({ ...file, name: file.name ?? "" }))
+        : [],
     };
   } catch {
     return null;
@@ -217,6 +225,7 @@ function parseStoredFile(raw: string): StoredFile | null {
     const candidate = value as Partial<StoredFile>;
     if (!isFormat(candidate.format) || typeof candidate.content !== "string") return null;
     return {
+      name: typeof candidate.name === "string" ? candidate.name : "",
       format: candidate.format,
       validation: isValidation(candidate.validation) ? candidate.validation : "auto",
       content: candidate.content,
@@ -427,6 +436,28 @@ async function createApiKey(
   return jsonResponse(entry, 201);
 }
 
+async function updateApiKey(
+  request: Request,
+  env: Env,
+  workspace: WorkspaceRecord,
+  key: string,
+): Promise<Response> {
+  const parsed = await readJsonObject(request);
+  if (!parsed.ok) return jsonResponse({ error: parsed.error }, 400);
+
+  const label = parsed.body.label;
+  if (typeof label !== "string" || label.length > MAX_LABEL_LENGTH) {
+    return jsonResponse({ error: `label 必须是长度不超过 ${MAX_LABEL_LENGTH} 的字符串` }, 400);
+  }
+
+  const entry = workspace.apiKeys.find((item) => item.key === key);
+  if (!entry) return jsonResponse({ error: "API Key 不存在" }, 404);
+
+  entry.label = label.trim();
+  await saveWorkspace(env, workspace);
+  return jsonResponse(entry);
+}
+
 async function deleteApiKey(
   env: Env,
   workspace: WorkspaceRecord,
@@ -439,6 +470,13 @@ async function deleteApiKey(
   workspace.apiKeys = remaining;
   await saveWorkspace(env, workspace);
   return jsonResponse({ ok: true });
+}
+
+function parseFileName(value: unknown): { ok: true; name: string } | { ok: false; error: string } {
+  if (typeof value !== "string" || value.length > MAX_FILE_NAME_LENGTH) {
+    return { ok: false, error: `name 必须是长度不超过 ${MAX_FILE_NAME_LENGTH} 的字符串` };
+  }
+  return { ok: true, name: value.trim() };
 }
 
 async function createFile(
@@ -456,12 +494,17 @@ async function createFile(
   if (workspace.files.some((file) => file.key === key)) {
     return jsonResponse({ error: "该 Key 已存在" }, 409);
   }
+  const parsedName = parseFileName(parsed.body.name ?? "");
+  if (!parsedName.ok) {
+    return jsonResponse({ error: parsedName.error }, 400);
+  }
   const visibility = parsed.body.visibility ?? "private";
   if (!isVisibility(visibility)) {
     return jsonResponse({ error: "visibility 必须是 private / public" }, 400);
   }
 
   const file: StoredFile = {
+    name: parsedName.name,
     format: "text",
     validation: "auto",
     content: "",
@@ -471,6 +514,7 @@ async function createFile(
   await env.CONFIG_KV.put(fileKey(workspace.name, key), JSON.stringify(file));
   workspace.files.push({
     key,
+    name: file.name,
     format: file.format,
     visibility: file.visibility,
     updatedAt: file.updatedAt,
@@ -502,9 +546,19 @@ async function upsertFile(
   const resolved = resolveFormat(validation, body.content);
   if (!resolved.ok) return jsonResponse({ error: resolved.error }, 400);
 
+  const existing = await loadFile(env, workspace.name, key);
+
+  let name: string;
+  if (body.name === undefined) {
+    name = existing?.name ?? "";
+  } else {
+    const parsedName = parseFileName(body.name);
+    if (!parsedName.ok) return jsonResponse({ error: parsedName.error }, 400);
+    name = parsedName.name;
+  }
+
   let visibility: ConfigVisibility;
   if (body.visibility === undefined) {
-    const existing = await loadFile(env, workspace.name, key);
     visibility = existing?.visibility ?? "private";
   } else if (isVisibility(body.visibility)) {
     visibility = body.visibility;
@@ -513,6 +567,7 @@ async function upsertFile(
   }
 
   const file: StoredFile = {
+    name,
     format: resolved.format,
     validation,
     content: body.content,
@@ -523,7 +578,7 @@ async function upsertFile(
 
   workspace.files = [
     ...workspace.files.filter((entry) => entry.key !== key),
-    { key, format: file.format, visibility: file.visibility, updatedAt: file.updatedAt },
+    { key, name: file.name, format: file.format, visibility: file.visibility, updatedAt: file.updatedAt },
   ];
   await saveWorkspace(env, workspace);
   return jsonResponse({ key, ...file });
@@ -611,8 +666,13 @@ async function handleAdmin(request: Request, env: Env, segments: string[]): Prom
       return await createApiKey(request, env, workspace);
     }
     if (segments.length === 6) {
-      if (request.method !== "DELETE") return methodNotAllowed("DELETE");
-      return await deleteApiKey(env, workspace, segments[5]);
+      if (request.method === "PATCH") {
+        return await updateApiKey(request, env, workspace, segments[5]);
+      }
+      if (request.method === "DELETE") {
+        return await deleteApiKey(env, workspace, segments[5]);
+      }
+      return methodNotAllowed("PATCH, DELETE");
     }
     return jsonResponse({ error: "Not Found" }, 404);
   }

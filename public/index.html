@@ -72,6 +72,7 @@
         </div>
         <form id="new-file-form" class="inline-form" hidden>
           <input id="new-file-key" type="text" placeholder="Key" maxlength="128" autocomplete="off" />
+          <input id="new-file-name" type="text" placeholder="名称/备注（可选）" maxlength="128" autocomplete="off" />
           <label>
             可见性
             <select id="new-file-visibility">
@@ -107,6 +108,10 @@
 
           <div class="editor-meta">
             <div class="editor-controls">
+              <label>
+                名称
+                <input id="file-name" type="text" placeholder="可选" maxlength="128" autocomplete="off" />
+              </label>
               <label>
                 校验类型
                 <select id="validation-select">

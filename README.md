@@ -6,7 +6,7 @@
 
 - 工作区：名称唯一，创建后不可重名
 - API Key：每个工作区可申请多个 API Key，用于读取该工作区下的私有文件
-- 文件：在工作区下创建 Key 并编写对应的 Value，创建时不需要选择类型
+- 文件：在工作区下创建 Key 并编写对应的 Value，创建时不需要选择类型；可填写名称/备注，列表与编辑页优先显示名称，读取地址仍使用 Key
 - 校验类型：编写 Value 时可选择校验类型；不选则自动推断，无法推断时按纯文本处理
 - 可见性：私有文件需要 API Key 读取，公开文件可通过固定地址匿名读取
 - 读取接口返回 Value 原文，并按格式设置 `Content-Type`
@@ -121,10 +121,11 @@ curl https://<your-worker>.workers.dev/api/public/<workspace>/<key>
 | GET    | `/api/admin/workspaces/:ws`                       | 工作区详情（含 API Key 与文件列表） |
 | DELETE | `/api/admin/workspaces/:ws`                       | 删除工作区及其全部文件和 API Key |
 | POST   | `/api/admin/workspaces/:ws/apikeys`               | 申请 API Key，请求体 `{ label? }` |
+| PATCH  | `/api/admin/workspaces/:ws/apikeys/:key`          | 修改 API Key 名称，请求体 `{ label }` |
 | DELETE | `/api/admin/workspaces/:ws/apikeys/:key`          | 删除 API Key |
-| POST   | `/api/admin/workspaces/:ws/files`                 | 新建文件，请求体 `{ key, visibility? }` |
+| POST   | `/api/admin/workspaces/:ws/files`                 | 新建文件，请求体 `{ key, name?, visibility? }` |
 | GET    | `/api/admin/workspaces/:ws/files/:key`            | 获取文件 |
-| PUT    | `/api/admin/workspaces/:ws/files/:key`            | 保存文件，请求体 `{ content, validation?, visibility? }` |
+| PUT    | `/api/admin/workspaces/:ws/files/:key`            | 保存文件，请求体 `{ content, name?, validation?, visibility? }` |
 | DELETE | `/api/admin/workspaces/:ws/files/:key`            | 删除文件 |
 
 示例：
@@ -164,10 +165,11 @@ curl -X PUT https://<your-worker>.workers.dev/api/admin/workspaces/prod/files/ap
 请求体说明：
 
 - 工作区名称与文件 Key：只能包含字母、数字、点、下划线和连字符，以字母或数字开头，最长 128 个字符；工作区名称区分大小写
+- `name`：文件名称/备注，可选，最长 128 个字符；`PUT` 不传时保留原有名称
 - `content`：字符串，最大 1 MiB（1,048,576 字符）
 - `validation`：`auto`（默认）/ `json` / `yaml` / `toml` / `text`
 - `visibility`：`private`（默认）/ `public`；`PUT` 不传时保留原有可见性
-- `label`：API Key 备注，可选，最长 64 个字符
+- `label`：API Key 名称/备注，可选，最长 64 个字符，可通过 `PATCH` 修改
 
 ## 数据模型
 
@@ -176,8 +178,8 @@ KV 中的键：
 | 键 | 内容 |
 | --- | --- |
 | `__workspaces__` | 工作区名称索引（JSON 数组） |
-| `ws:<workspace>` | 工作区记录：`name`、`createdAt`、`apiKeys`、`files` |
-| `ws:<workspace>:file:<key>` | 文件：`format`、`validation`、`content`、`visibility`、`updatedAt` |
+| `ws:<workspace>` | 工作区记录：`name`、`createdAt`、`apiKeys`、`files`（文件条目含 `key`、`name`、`format`、`visibility`、`updatedAt`） |
+| `ws:<workspace>:file:<key>` | 文件：`name`、`format`、`validation`、`content`、`visibility`、`updatedAt` |
 
 KV 的 `list()` 是最终一致的，列表统一读取显式索引；`__workspaces__` 缺失或损坏时会自动扫描重建。
 

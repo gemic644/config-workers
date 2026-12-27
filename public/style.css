@@ -393,6 +393,20 @@ label input {
   background: var(--panel-2);
 }
 
+.apikey-edit {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.apikey-edit input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+}
+
 .apikey-main {
   flex: 1;
   min-width: 0;

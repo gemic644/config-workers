@@ -5,6 +5,7 @@ const state = {
   workspaces: [],
   workspace: null,
   currentKey: null,
+  editingApiKey: null,
   saved: null,
   dirty: false,
   saving: false,
@@ -34,6 +35,7 @@ const els = {
   deleteWorkspaceButton: document.getElementById("delete-workspace-button"),
   newFileForm: document.getElementById("new-file-form"),
   newFileKey: document.getElementById("new-file-key"),
+  newFileName: document.getElementById("new-file-name"),
   newFileVisibility: document.getElementById("new-file-visibility"),
   newFileError: document.getElementById("new-file-error"),
   cancelNewFile: document.getElementById("cancel-new-file"),
@@ -41,6 +43,7 @@ const els = {
   emptyState: document.getElementById("empty-state"),
   editor: document.getElementById("editor"),
   currentKey: document.getElementById("current-key"),
+  fileName: document.getElementById("file-name"),
   dirtyBadge: document.getElementById("dirty-badge"),
   deleteButton: document.getElementById("delete-button"),
   saveButton: document.getElementById("save-button"),
@@ -133,6 +136,7 @@ function updateDirty() {
   state.dirty = Boolean(
     saved &&
       (els.contentInput.value !== saved.content ||
+        els.fileName.value !== saved.name ||
         els.validationSelect.value !== saved.validation ||
         els.visibilitySelect.value !== saved.visibility),
   );
@@ -193,6 +197,56 @@ function renderApiKeys() {
     const row = document.createElement("div");
     row.className = "apikey-item";
 
+    if (state.editingApiKey === entry.key) {
+      const form = document.createElement("form");
+      form.className = "apikey-edit";
+
+      const input = document.createElement("input");
+      input.type = "text";
+      input.value = entry.label;
+      input.placeholder = "名称（可选）";
+      input.maxLength = 64;
+      input.autocomplete = "off";
+
+      const saveButton = document.createElement("button");
+      saveButton.type = "submit";
+      saveButton.className = "primary small-btn";
+      saveButton.textContent = "保存";
+
+      const cancelButton = document.createElement("button");
+      cancelButton.type = "button";
+      cancelButton.className = "ghost small-btn";
+      cancelButton.textContent = "取消";
+      cancelButton.addEventListener("click", () => {
+        state.editingApiKey = null;
+        renderApiKeys();
+      });
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        saveButton.disabled = true;
+        try {
+          const updated = await api(
+            `/api/admin/workspaces/${enc(state.workspace.name)}/apikeys/${enc(entry.key)}`,
+            { method: "PATCH", body: JSON.stringify({ label: input.value.trim() }) },
+          );
+          entry.label = updated.label;
+          state.editingApiKey = null;
+          renderApiKeys();
+        } catch (error) {
+          if (error.status === 401) return handleUnauthorized();
+          saveButton.disabled = false;
+          alert(error.message);
+        }
+      });
+
+      form.append(input, saveButton, cancelButton);
+      row.append(form);
+      els.apiKeyList.append(row);
+      input.focus();
+      continue;
+    }
+
     const main = document.createElement("div");
     main.className = "apikey-main";
 
@@ -209,6 +263,15 @@ function renderApiKeys() {
       main.append(label);
     }
 
+    const editButton = document.createElement("button");
+    editButton.type = "button";
+    editButton.className = "ghost small-btn";
+    editButton.textContent = "改名";
+    editButton.addEventListener("click", () => {
+      state.editingApiKey = entry.key;
+      renderApiKeys();
+    });
+
     const copyButton = document.createElement("button");
     copyButton.type = "button";
     copyButton.className = "ghost small-btn";
@@ -223,7 +286,7 @@ function renderApiKeys() {
     deleteButton.textContent = "删除";
     deleteButton.addEventListener("click", () => deleteApiKey(entry.key));
 
-    row.append(main, copyButton, deleteButton);
+    row.append(main, editButton, copyButton, deleteButton);
     els.apiKeyList.append(row);
   }
 }
@@ -256,8 +319,8 @@ function renderFiles() {
 
     const name = document.createElement("span");
     name.className = "item-name";
-    name.textContent = file.key;
-    name.title = file.key;
+    name.textContent = file.name || file.key;
+    name.title = file.name ? `${file.name} (${file.key})` : file.key;
 
     const badges = document.createElement("span");
     badges.className = "badges";
@@ -270,7 +333,9 @@ function renderFiles() {
 
     const meta = document.createElement("span");
     meta.className = "muted small";
-    meta.textContent = formatTime(file.updatedAt);
+    meta.textContent = file.name
+      ? `${file.key} · ${formatTime(file.updatedAt)}`
+      : formatTime(file.updatedAt);
 
     button.append(top, meta);
     button.addEventListener("click", () => openFile(file.key));
@@ -290,6 +355,7 @@ function closeEditor() {
   els.editor.hidden = true;
   els.emptyState.hidden = false;
   els.contentInput.value = "";
+  els.fileName.value = "";
   hideMessage();
   updateDirty();
   renderFiles();
@@ -308,6 +374,7 @@ function handleUnauthorized(message = "管理令牌无效或已过期，请重�
 
 function applyWorkspace(workspace) {
   state.workspace = workspace;
+  state.editingApiKey = null;
   closeEditor();
   renderWorkspaces();
   renderApiKeys();
@@ -371,12 +438,14 @@ async function openFile(key, { skipConfirm = false } = {}) {
     state.currentKey = data.key;
     state.saved = {
       content: data.content,
+      name: data.name ?? "",
       validation: data.validation,
       visibility: data.visibility,
       format: data.format,
     };
 
     els.currentKey.textContent = data.key;
+    els.fileName.value = data.name ?? "";
     els.validationSelect.value = data.validation;
     els.visibilitySelect.value = data.visibility;
     els.contentInput.value = data.content;
@@ -407,6 +476,7 @@ async function saveFile() {
         method: "PUT",
         body: JSON.stringify({
           content: els.contentInput.value,
+          name: els.fileName.value.trim(),
           validation: els.validationSelect.value,
           visibility: els.visibilitySelect.value,
         }),
@@ -415,13 +485,21 @@ async function saveFile() {
 
     state.saved = {
       content: data.content,
+      name: data.name ?? "",
       validation: data.validation,
       visibility: data.visibility,
       format: data.format,
     };
+    els.fileName.value = data.name ?? "";
     state.workspace.files = [
       ...state.workspace.files.filter((file) => file.key !== data.key),
-      { key: data.key, format: data.format, visibility: data.visibility, updatedAt: data.updatedAt },
+      {
+        key: data.key,
+        name: data.name ?? "",
+        format: data.format,
+        visibility: data.visibility,
+        updatedAt: data.updatedAt,
+      },
     ];
 
     els.updatedAt.textContent = data.updatedAt ? `更新于 ${formatTime(data.updatedAt)}` : "";
@@ -664,10 +742,15 @@ els.newFileForm.addEventListener("submit", async (event) => {
   try {
     const file = await api(`/api/admin/workspaces/${enc(state.workspace.name)}/files`, {
       method: "POST",
-      body: JSON.stringify({ key, visibility: els.newFileVisibility.value }),
+      body: JSON.stringify({
+        key,
+        name: els.newFileName.value.trim(),
+        visibility: els.newFileVisibility.value,
+      }),
     });
     state.workspace.files.push({
       key: file.key,
+      name: file.name ?? "",
       format: file.format,
       visibility: file.visibility,
       updatedAt: file.updatedAt,
@@ -696,6 +779,7 @@ els.visibilitySelect.addEventListener("change", () => {
   updateDirty();
 });
 els.contentInput.addEventListener("input", updateDirty);
+els.fileName.addEventListener("input", updateDirty);
 
 els.contentInput.addEventListener("keydown", (event) => {
   if (event.key === "Tab") {
